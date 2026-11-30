@@ -119,6 +119,17 @@ def test_a_triangle_with_no_area_is_refused():
         flatten(vertices, triangles)
 
 
+def test_a_triangle_with_a_nan_corner_is_counted_as_having_no_area():
+    vertices = np.array(
+        [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [np.nan, 1.0, 0.0]]
+    )
+    triangles = np.array([[0, 1, 2], [0, 2, 3]])
+    with pytest.raises(
+        RuptureGeneratorError, match="1 of the mesh's triangles have no"
+    ):
+        flatten(vertices, triangles)
+
+
 def test_a_start_that_faces_down_is_turned_over(monkeypatch):
     points, triangles = _grid(4, 4)
     strike, down = _axes(90.0, 45.0)
@@ -226,6 +237,13 @@ def test_every_surface_in_a_file_is_read_by_name():
                 "VRTX 5 6 0 0\nTRGL 1 2 3\nTRGL 3 4 5\n"
             ),
             "2 pieces",
+        ),
+        *(
+            (
+                _tsurf(f"VRTX 1 0 0 0\nVRTX 7 {bad} 0 0\nVRTX 3 0 1 0\nTRGL 1 7 3\n"),
+                "vertex 7 has a coordinate that is not a finite number",
+            )
+            for bad in ("nan", "inf", "-inf")
         ),
     ],
 )

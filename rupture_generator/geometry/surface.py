@@ -159,8 +159,15 @@ def _surface(
     used, triangles = np.unique(triangles, return_inverse=True)
     triangles = triangles.reshape(-1, 3)
     _check_sheet(name, triangles, len(used))
+    coordinates = np.asarray(positions, dtype=np.float64)[used]
+    non_finite = ~np.isfinite(coordinates).all(axis=1)
+    if non_finite.any():
+        raise RuptureGeneratorError(
+            f"{name}: vertex {ids[used[non_finite][0]]} has a coordinate that is not a "
+            "finite number"
+        )
     scale = np.array([*units_km[:2], depth_sign * units_km[2]])
-    vertices_km = np.asarray(positions, dtype=np.float64)[used] * scale
+    vertices_km = coordinates * scale
     return name, (vertices_km, triangles)
 
 
@@ -198,7 +205,8 @@ def read_tsurf(handle: TextIO) -> dict[str, tuple[np.ndarray, np.ndarray]]:
     RuptureGeneratorError
         For an object other than a TSurf, a record outside an object, an object
         without a name, units or ``ZPOSITIVE``, a unit or ``ZPOSITIVE`` other than
-        those listed, a malformed record, a vertex id defined twice or never, a file
+        those listed, a malformed record, a vertex id defined twice or never, a
+        triangle's vertex with a coordinate that is not finite, a file
         that ends inside an object, two sheets with one name, a file with no
         sheet, or triangles that fail to make one connected, consistently wound
         sheet.
@@ -466,7 +474,7 @@ def flatten(vertices: np.ndarray, triangles: np.ndarray) -> np.ndarray:
     floor = ENERGY_FLOOR * float(areas.sum())
     if not np.all(areas > 0.0):
         raise RuptureGeneratorError(
-            f"{int(np.count_nonzero(areas <= 0.0))} of the mesh's triangles have no "
+            f"{int(np.count_nonzero(~(areas > 0.0)))} of the mesh's triangles have no "
             "area, so they have no shape to keep"
         )
 
