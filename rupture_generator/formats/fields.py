@@ -47,15 +47,14 @@ import pyproj
 from rupture_generator.errors import RuptureGeneratorError
 from rupture_generator.formats.srf import (
     Geography,
-    Pulses,
     RupturePoints,
     rupture_points,
-    synthesise,
     write_rupture,
 )
 from rupture_generator.geometry import Geometry
 from rupture_generator.geometry.crs import cell_lon_lat_strike
 from rupture_generator.rupture.generator import SegmentRupture
+from rupture_generator.rupture.pulses import Pulses, segment_pulses
 from rupture_generator.rupture.realisation import Hypocentre, Realisation
 
 if TYPE_CHECKING:
@@ -94,23 +93,6 @@ RECORD_ATTRIBUTE = "run_record"
 """The root attribute that holds the record of the run that drew the fields."""
 
 
-def _pulses(name: str, rupture: SegmentRupture) -> Pulses:
-    """A segment's pulses, its occupied cells' rows end to end in C order."""
-    occupied = rupture.geometry.occupied
-    beta = rupture.beta
-    row_offsets, rates = synthesise(
-        name,
-        rupture.slip_m[occupied],
-        rupture.rise_time_s[occupied],
-        rupture.dt_s,
-        None if beta is None else beta[occupied],
-    )
-    samples = np.zeros(occupied.shape, dtype=np.int64)
-    samples[occupied] = np.diff(row_offsets)
-    offset = (np.cumsum(samples) - samples.ravel()).reshape(samples.shape)
-    return Pulses(offset, samples, rates)
-
-
 def _segment(
     name: str, rupture: SegmentRupture, transformer: pyproj.Transformer
 ) -> "tuple[xr.Dataset, dict[str, dict[str, Any]]]":
@@ -140,7 +122,7 @@ def _segment(
         "dip_deg": (_CELL, geometry.dip_deg, {"units": "degree"}),
         "area_km2": (_CELL, geometry.areas_km2, {"units": "km2"}),
     }
-    offset, samples, rates = _pulses(name, rupture)
+    offset, samples, rates = segment_pulses(name, rupture)
     variables |= {
         "pulse_offset": (_CELL, offset, {"units": "1"}),
         "pulse_samples": (_CELL, samples, {"units": "1"}),

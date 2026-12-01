@@ -25,19 +25,18 @@ import itertools
 import secrets
 from collections.abc import Iterator, Mapping, Sequence
 from pathlib import Path
-from typing import NamedTuple
 
 import numpy as np
 import pyproj
 import srf
 
-from rupture_generator._kernels import synthesise_pulses
 from rupture_generator.errors import RuptureGeneratorError
 from rupture_generator.geometry import CellArray, CellMask, Geometry, NodeArray
 from rupture_generator.geometry.crs import cell_lon_lat_strike, to_lon_lat
 from rupture_generator.geometry.geometry import bordering
 from rupture_generator.rupture.generator import SegmentRupture
 from rupture_generator.rupture.medium import rigidity_pa
+from rupture_generator.rupture.pulses import Pulses, check_pulses, synthesise
 from rupture_generator.rupture.realisation import Hypocentre, Realisation
 
 CM_PER_M = 100.0
@@ -46,98 +45,6 @@ CM2_PER_KM2 = 1.0e10
 
 NO_HYPOCENTRE = -999.0
 """``shyp`` and ``dhyp`` on a plane the rupture did not start on."""
-
-
-class Pulses(NamedTuple):
-    """A segment's slip-rate pulses, stored rather than synthesised.
-
-    Cell ``(i, j)`` slips at ``slip_rate_m_s[offset[i, j] : offset[i, j] +
-    samples[i, j]]``, one sample every ``dt_s`` from its onset. The rows run end to
-    end in C order over the chart's cells, so ``offset`` is the exclusive cumulative
-    sum of ``samples``. A cell with no samples does not slip.
-
-    Attributes
-    ----------
-    offset : np.ndarray
-        Where each cell's pulse starts in ``slip_rate_m_s``, ``(dip, strike)``.
-    samples : np.ndarray
-        How many samples each cell's pulse has, ``(dip, strike)``.
-    slip_rate_m_s : np.ndarray
-        Every pulse end to end, in metres per second, in single precision.
-    """
-
-    offset: np.ndarray
-    samples: np.ndarray
-    slip_rate_m_s: np.ndarray
-
-
-def synthesise(
-    name: str,
-    slip_m: np.ndarray,
-    rise_time_s: np.ndarray,
-    dt_s: float,
-    beta: np.ndarray | None,
-) -> tuple[np.ndarray, np.ndarray]:
-    """Subfaults' slip-rate pulses, in the single precision an SRF holds.
-
-    Parameters
-    ----------
-    name : str
-        The segment, for an error message.
-    slip_m, rise_time_s : np.ndarray
-        Each subfault's slip in metres and rise time in seconds, one dimensional.
-    dt_s : float
-        The sample interval in seconds.
-    beta : np.ndarray or None
-        Each subfault's pulse shape, or ``None`` for impulses.
-
-    Returns
-    -------
-    row_offsets : np.ndarray
-        Subfault ``k``'s pulse is ``slip_rate_m_s[row_offsets[k] : row_offsets[k +
-        1]]``, empty where its slip is too small to resolve.
-    slip_rate_m_s : np.ndarray
-        Every pulse end to end, in metres per second, ``float32``.
-
-    Raises
-    ------
-    RuptureGeneratorError
-        For a slipping subfault whose rise time rounds to no samples at ``dt_s``, or
-        a ``beta`` outside ``(0, 0.5]``.
-    """
-    try:
-        row_offsets, rates = synthesise_pulses(
-            np.ascontiguousarray(slip_m),
-            np.ascontiguousarray(rise_time_s),
-            dt_s,
-            None if beta is None else np.ascontiguousarray(beta),
-        )
-    except ValueError as error:
-        raise RuptureGeneratorError(f"{name}: {error}") from error
-    return row_offsets, rates.astype(np.float32)
-
-
-def _check_pulses(name: str, pulses: Pulses, geometry: Geometry) -> None:
-    """Refuse stored pulses that do not fit the chart or each other."""
-    samples = np.asarray(pulses.samples)
-    if (
-        np.shape(pulses.offset) != geometry.cells
-        or samples.shape != geometry.cells
-        or np.ndim(pulses.slip_rate_m_s) != 1
-    ):
-        raise RuptureGeneratorError(
-            f"{name}: stored pulses are not shaped as its {geometry.cells} cells"
-        )
-    if np.any(samples < 0) or int(samples.sum()) != np.size(pulses.slip_rate_m_s):
-        raise RuptureGeneratorError(
-            f"{name}: stored pulses count {int(samples.sum())} samples, and their "
-            f"slip rate holds {np.size(pulses.slip_rate_m_s)}"
-        )
-    exclusive = np.cumsum(samples) - samples.ravel()
-    if not np.array_equal(np.ravel(pulses.offset), exclusive):
-        raise RuptureGeneratorError(
-            f"{name}: stored pulse offsets do not run end to end in C order"
-        )
 
 
 def _plane_slices(geometry: Geometry) -> list[slice]:
@@ -372,7 +279,7 @@ def _srf_parts(
     pulses = pulses or {}
     for name, stored in pulses.items():
         if name in realisation:
-            _check_pulses(name, stored, realisation[name].geometry)
+            check_pulses(name, stored, realisation[name].geometry)
     hypocentre = realisation.hypocentre
     planes: list[srf.Plane] = []
     places: dict[str, tuple[CellArray, CellArray, CellArray]] = dict(geography or {})
@@ -726,10 +633,8 @@ def rupture_points(
 
 __all__ = [
     "NO_HYPOCENTRE",
-    "Pulses",
     "RupturePoints",
     "read_rupture",
     "rupture_points",
-    "synthesise",
     "write_rupture",
 ]
