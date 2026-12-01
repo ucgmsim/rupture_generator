@@ -1,7 +1,10 @@
-"""``rupture-view RUPTURE.srf``: watch a rupture happen, in Rerun.
+"""``rupture-view RUPTURE``: watch a rupture happen, in Rerun.
 
-Reads the version 2 SRF ``rupture-generator`` writes, through
-:func:`~rupture_generator.formats.srf.read_rupture`. The viewer draws each point as
+Reads a fields file (``.h5`` or ``.nc``) through
+:func:`~rupture_generator.formats.fields.read_points`, or the version 2 SRF
+``rupture-generator`` writes through
+:func:`~rupture_generator.formats.srf.read_rupture`. Either gives the same points in
+the same order, those of the SRF of the draw. The viewer draws each point as
 its own quadrilateral, sized from its plane's cells and turned by its own strike and
 dip, in kilometres east, north and **up** from the rupture's centre. Up, because a
 viewer's vertical axis points up. Kilometres, because where the browser has no WebGPU
@@ -9,9 +12,11 @@ Rerun's web viewer falls back to WebGL and a 24-bit depth buffer, and a subducti
 rupture logged in metres is far enough across that its far half breaks into specks.
 
 The slip view accumulates on ``hot``, integrating each point's pulse from its own
-onset. Onset and pulse duration appear whole on viridis, and rake as arrows along each
-point's slip, coloured by slip. The moment comes from the same integration, and each
-field's distribution sits beside the fault, with slip's growing as the rupture runs.
+onset. Onset and rise time appear whole on viridis, and rake as arrows along each
+point's slip, coloured by slip. An SRF records no rise time, so for one the viewer
+shows how long each stored pulse runs, its pulse duration, instead. The moment comes
+from the same integration, and each field's distribution sits beside the fault, with
+slip's growing as the rupture runs.
 """
 
 import argparse
@@ -26,6 +31,7 @@ import pyproj
 from numpy.typing import ArrayLike
 
 from rupture_generator.errors import RuptureGeneratorError
+from rupture_generator.formats.fields import SUFFIXES, read_points
 from rupture_generator.formats.srf import SrfRupture, read_rupture
 from rupture_generator.geometry.crs import M_PER_KM
 from rupture_generator.rupture.source import magnitude_from_moment
@@ -70,8 +76,8 @@ VIRIDIS = _packed(
         for k in range(3)
     )
 )
-"""Viridis in 256 shades, packed RGBA as Rerun takes colours: for onset and pulse
-duration, which have no meaningful zero."""
+"""Viridis in 256 shades, packed RGBA as Rerun takes colours: for onset and rise time,
+which have no meaningful zero."""
 
 HOT = _packed(
     *(
@@ -99,15 +105,31 @@ UI_POINTS = -1.0
 """Rerun reads a negative radius as a width in screen points rather than kilometres, so a
 contour stays visible however far the camera is zoomed out."""
 
-TABS = {
-    "slip": "slip",
-    "onset": "onset",
-    "pulse_duration": "pulse duration",
-    "rake": "rake",
-}
 
 BINS = 40
 """Histogram bins per field."""
+
+
+def _duration(rupture: SrfRupture) -> tuple[str, np.ndarray]:
+    """How long each point slips, and what to call it.
+
+    Rise time where the input records it. An SRF does not, so for one it is the
+    duration of each stored pulse.
+    """
+    if rupture.rise_time_s is None:
+        return "pulse duration", rupture.pulse_duration_s
+    return "rise time", rupture.rise_time_s
+
+
+def _tabs(rupture: SrfRupture) -> dict[str, str]:
+    """Each field's entity path component and its tab's name, in tab order."""
+    duration = _duration(rupture)[0]
+    return {
+        "slip": "slip",
+        "onset": "onset",
+        duration.replace(" ", "_"): duration,
+        "rake": "rake",
+    }
 
 
 def _colours(
@@ -332,6 +354,7 @@ def _statistics(rupture: SrfRupture) -> str:
     """The rupture in a few lines of Markdown."""
     moment = float(np.sum(rupture.rigidity_pa * rupture.area_m2 * rupture.slip_m))
     slipping = rupture.slip_m > 0
+    duration, duration_s = _duration(rupture)
     lines = [
         f"- {rupture.slip_m.size:,} points on {len(rupture.planes)} planes",
         f"- onset: last subfault at {rupture.onset_s.max():.1f} s",
@@ -345,9 +368,8 @@ def _statistics(rupture: SrfRupture) -> str:
             f"max {rupture.slip_m.max():.2f} m"
         ),
         (
-            "- pulse duration: mean "
-            f"{rupture.pulse_duration_s[slipping].mean():.2f} s, "
-            f"max {rupture.pulse_duration_s.max():.2f} s"
+            f"- {duration}: mean {duration_s[slipping].mean():.2f} s, "
+            f"max {duration_s.max():.2f} s"
         ),
     ]
     return "\n".join(
@@ -355,7 +377,7 @@ def _statistics(rupture: SrfRupture) -> str:
     )
 
 
-def _layout() -> "rrb.Blueprint":
+def _layout(tabs: dict[str, str]) -> "rrb.Blueprint":
     """Lay out one fault tab per field, with the numbers and moment release beside them."""
     import rerun.blueprint as rrb
 
@@ -366,7 +388,7 @@ def _layout() -> "rrb.Blueprint":
                 rrb.Tabs(
                     *(
                         rrb.BarChartView(origin=f"/distribution/{key}", name=name)
-                        for key, name in TABS.items()
+                        for key, name in tabs.items()
                     )
                 ),
                 rrb.Tabs(
@@ -384,7 +406,7 @@ def _layout() -> "rrb.Blueprint":
                         name=name,
                         contents=[f"/fault/{key}/**", "/fault/hypocentre"],
                     )
-                    for key, name in TABS.items()
+                    for key, name in tabs.items()
                 )
             ),
             column_shares=[1, 3],
@@ -421,9 +443,10 @@ def _log(rupture: SrfRupture, step_s: float) -> None:
         rr.TextDocument(_statistics(rupture), media_type="text/markdown"),
         static=True,
     )
+    duration, duration_s = _duration(rupture)
     for key, values in (
         ("onset", rupture.onset_s),
-        ("pulse_duration", rupture.pulse_duration_s),
+        (duration.replace(" ", "_"), duration_s),
         ("rake", rupture.rake_deg),
     ):
         low, high = float(values.min()), float(values.max())
@@ -525,13 +548,18 @@ def main(argv: list[str] | None = None) -> int:
     Returns
     -------
     int
-        The exit status: 0 on success, 2 if rerun-sdk is missing or the SRF is
+        The exit status: 0 on success, 2 if rerun-sdk is missing or the rupture is
         unreadable.
     """
     parser = argparse.ArgumentParser(
-        prog="rupture-view", description="Watch a rupture from an SRF, in Rerun."
+        prog="rupture-view",
+        description="Watch a rupture from a fields file or an SRF, in Rerun.",
     )
-    parser.add_argument("srf", type=Path, help="a version 2 SRF")
+    parser.add_argument(
+        "rupture",
+        type=Path,
+        help=f"a fields file ({', '.join(SUFFIXES)}) or a version 2 SRF (.srf)",
+    )
     parser.add_argument(
         "--step",
         type=_positive_seconds,
@@ -551,7 +579,8 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 2
     try:
-        rupture = read_rupture(args.srf)
+        read = read_points if args.rupture.suffix in SUFFIXES else read_rupture
+        rupture = read(args.rupture)
     except (RuptureGeneratorError, OSError) as error:
         print(f"rupture-view: {error}", file=sys.stderr)
         return 2
@@ -559,7 +588,7 @@ def main(argv: list[str] | None = None) -> int:
     rr.init("rupture-view", spawn=args.save is None)
     if args.save is not None:
         rr.save(args.save)
-    rr.send_blueprint(_layout())
+    rr.send_blueprint(_layout(_tabs(rupture)))
     _log(rupture, args.step)
     return 0
 

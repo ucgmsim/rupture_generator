@@ -14,7 +14,7 @@ and ``nstk`` counts them. The simulation codes read the points alone, so the hea
 need not hold a grid.
 
 Each point's strike is its cell's own, which
-:func:`~rupture_generator.geometry.crs.true_azimuth_deg` turns from
+:func:`~rupture_generator.geometry.crs.cell_lon_lat_strike` turns from
 :attr:`Geometry.strike` into a true azimuth. Rake, measured from strike, means the same
 however the chart's grid lies, and no strike includes the projection's grid
 convergence.
@@ -23,8 +23,9 @@ convergence.
 import dataclasses
 import itertools
 import secrets
-from collections.abc import Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from pathlib import Path
+from typing import NamedTuple
 
 import numpy as np
 import pyproj
@@ -33,7 +34,7 @@ import srf
 from rupture_generator._kernels import synthesise_pulses
 from rupture_generator.errors import RuptureGeneratorError
 from rupture_generator.geometry import CellArray, CellMask, Geometry, NodeArray
-from rupture_generator.geometry.crs import to_lon_lat, true_azimuth_deg
+from rupture_generator.geometry.crs import cell_lon_lat_strike, to_lon_lat
 from rupture_generator.geometry.geometry import bordering
 from rupture_generator.rupture.generator import SegmentRupture
 from rupture_generator.rupture.medium import rigidity_pa
@@ -45,6 +46,98 @@ CM2_PER_KM2 = 1.0e10
 
 NO_HYPOCENTRE = -999.0
 """``shyp`` and ``dhyp`` on a plane the rupture did not start on."""
+
+
+class Pulses(NamedTuple):
+    """A segment's slip-rate pulses, stored rather than synthesised.
+
+    Cell ``(i, j)`` slips at ``slip_rate_m_s[offset[i, j] : offset[i, j] +
+    samples[i, j]]``, one sample every ``dt_s`` from its onset. The rows run end to
+    end in C order over the chart's cells, so ``offset`` is the exclusive cumulative
+    sum of ``samples``. A cell with no samples does not slip.
+
+    Attributes
+    ----------
+    offset : np.ndarray
+        Where each cell's pulse starts in ``slip_rate_m_s``, ``(dip, strike)``.
+    samples : np.ndarray
+        How many samples each cell's pulse has, ``(dip, strike)``.
+    slip_rate_m_s : np.ndarray
+        Every pulse end to end, in metres per second, in single precision.
+    """
+
+    offset: np.ndarray
+    samples: np.ndarray
+    slip_rate_m_s: np.ndarray
+
+
+def synthesise(
+    name: str,
+    slip_m: np.ndarray,
+    rise_time_s: np.ndarray,
+    dt_s: float,
+    beta: np.ndarray | None,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Subfaults' slip-rate pulses, in the single precision an SRF holds.
+
+    Parameters
+    ----------
+    name : str
+        The segment, for an error message.
+    slip_m, rise_time_s : np.ndarray
+        Each subfault's slip in metres and rise time in seconds, one dimensional.
+    dt_s : float
+        The sample interval in seconds.
+    beta : np.ndarray or None
+        Each subfault's pulse shape, or ``None`` for impulses.
+
+    Returns
+    -------
+    row_offsets : np.ndarray
+        Subfault ``k``'s pulse is ``slip_rate_m_s[row_offsets[k] : row_offsets[k +
+        1]]``, empty where its slip is too small to resolve.
+    slip_rate_m_s : np.ndarray
+        Every pulse end to end, in metres per second, ``float32``.
+
+    Raises
+    ------
+    RuptureGeneratorError
+        For a slipping subfault whose rise time rounds to no samples at ``dt_s``, or
+        a ``beta`` outside ``(0, 0.5]``.
+    """
+    try:
+        row_offsets, rates = synthesise_pulses(
+            np.ascontiguousarray(slip_m),
+            np.ascontiguousarray(rise_time_s),
+            dt_s,
+            None if beta is None else np.ascontiguousarray(beta),
+        )
+    except ValueError as error:
+        raise RuptureGeneratorError(f"{name}: {error}") from error
+    return row_offsets, rates.astype(np.float32)
+
+
+def _check_pulses(name: str, pulses: Pulses, geometry: Geometry) -> None:
+    """Refuse stored pulses that do not fit the chart or each other."""
+    samples = np.asarray(pulses.samples)
+    if (
+        np.shape(pulses.offset) != geometry.cells
+        or samples.shape != geometry.cells
+        or np.ndim(pulses.slip_rate_m_s) != 1
+    ):
+        raise RuptureGeneratorError(
+            f"{name}: stored pulses are not shaped as its {geometry.cells} cells"
+        )
+    if np.any(samples < 0) or int(samples.sum()) != np.size(pulses.slip_rate_m_s):
+        raise RuptureGeneratorError(
+            f"{name}: stored pulses count {int(samples.sum())} samples, and their "
+            f"slip rate holds {np.size(pulses.slip_rate_m_s)}"
+        )
+    exclusive = np.cumsum(samples) - samples.ravel()
+    if not np.array_equal(np.ravel(pulses.offset), exclusive):
+        raise RuptureGeneratorError(
+            f"{name}: stored pulse offsets do not run end to end in C order"
+        )
 
 
 def _plane_slices(geometry: Geometry) -> list[slice]:
@@ -183,12 +276,15 @@ def _plane_points(
     name: str,
     rupture: SegmentRupture,
     columns: slice,
+    lon_deg: CellArray,
+    lat_deg: CellArray,
     strike_deg: CellArray,
-    transformer: pyproj.Transformer,
+    pulses: Pulses | None,
 ) -> tuple[srf.Points, srf.SlipRate]:
     """One plane's points and slip-rate rows, in SRF order and SRF units.
 
     Only the plane's occupied cells, which is all of them on a plane without holes.
+    The rows are ``pulses``' where given, and synthesised otherwise.
 
     Raises
     ------
@@ -203,27 +299,38 @@ def _plane_points(
     def cells(field: CellArray) -> np.ndarray:
         return np.ascontiguousarray(field[:, columns][occupied])
 
-    centres = geometry.centres[:, columns][occupied]
-    lon, lat = to_lon_lat(transformer, centres[:, 0], centres[:, 1])
-    slip_m, rise_s = cells(rupture.slip_m), cells(rupture.rise_time_s)
-    try:
-        row_offsets, rates = synthesise_pulses(
-            slip_m, rise_s, dt_s, None if beta is None else cells(beta)
+    lon, lat = cells(lon_deg), cells(lat_deg)
+    slip_m = cells(rupture.slip_m)
+    if pulses is None:
+        row_offsets, rates = synthesise(
+            name,
+            slip_m,
+            cells(rupture.rise_time_s),
+            dt_s,
+            None if beta is None else cells(beta),
         )
-    except ValueError as error:
-        raise RuptureGeneratorError(f"{name}: {error}") from error
+    else:
+        starts = pulses.offset[:, columns][occupied]
+        counts = pulses.samples[:, columns][occupied]
+        row_offsets = np.concatenate([[0], np.cumsum(counts)])
+        # Each sample's index in the stored rows: its row's start, plus how far
+        # into its row it lies.
+        within = np.arange(row_offsets[-1]) - np.repeat(row_offsets[:-1], counts)
+        rates = np.asarray(pulses.slip_rate_m_s, dtype=np.float32)[
+            np.repeat(starts, counts) + within
+        ]
 
     def single(values: np.ndarray) -> np.ndarray:
         return np.asarray(values, dtype=np.float32)
 
     # The kernel leaves the pulse empty where slip is too small to resolve. The file
-    # records that point as not slipping.
+    # records a point with an empty pulse as not slipping.
     slip_m = np.where(np.diff(row_offsets) > 0, slip_m, 0.0)
 
     points = srf.Points(
         lon=single(lon),
         lat=single(lat),
-        dep=single(centres[:, 2]),
+        dep=single(cells(geometry.centres[..., 2])),
         stk=single(cells(strike_deg)),
         dip=single(cells(geometry.dip_deg)),
         area=single(cells(geometry.areas_km2) * CM2_PER_KM2),
@@ -235,9 +342,56 @@ def _plane_points(
         density=single(cells(rupture.density_g_cm3)),
     )
     slip_rate = srf.SlipRate(
-        offsets=row_offsets.astype(np.uintp), values=single(rates * CM_PER_M)
+        offsets=row_offsets.astype(np.uintp), values=rates * np.float32(CM_PER_M)
     )
     return points, slip_rate
+
+
+Geography = Mapping[str, tuple[CellArray, CellArray, CellArray]]
+"""Each segment's cell longitudes, latitudes and true strikes, in degrees, by name."""
+
+
+def _srf_parts(
+    realisation: Realisation[SegmentRupture],
+    transformer: pyproj.Transformer,
+    pulses: Mapping[str, Pulses] | None,
+    geography: Geography | None,
+) -> tuple[list[srf.Plane], Iterator[tuple[srf.Points, srf.SlipRate]]]:
+    """The plane headers of a realisation's SRF, and its planes' points in file order.
+
+    A segment missing from ``geography`` has its positions and strikes worked out
+    from its chart, and one missing from ``pulses`` has its pulses synthesised.
+
+    Raises
+    ------
+    RuptureGeneratorError
+        For stored pulses that do not fit their segment's cells or run end to end, or
+        a plane with no occupied cell. Synthesising the points, as they are iterated,
+        raises it for a pulse the kernel refuses.
+    """
+    pulses = pulses or {}
+    for name, stored in pulses.items():
+        if name in realisation:
+            _check_pulses(name, stored, realisation[name].geometry)
+    hypocentre = realisation.hypocentre
+    planes: list[srf.Plane] = []
+    places: dict[str, tuple[CellArray, CellArray, CellArray]] = dict(geography or {})
+    for name, rupture in realisation.items():
+        if name not in places:
+            places[name] = cell_lon_lat_strike(transformer, rupture.geometry)
+        on_segment = hypocentre if hypocentre and hypocentre.segment == name else None
+        planes.extend(
+            _planes(name, rupture.geometry, places[name][2], on_segment, transformer)
+        )
+
+    def points() -> Iterator[tuple[srf.Points, srf.SlipRate]]:
+        for name, rupture in realisation.items():
+            for columns in _plane_slices(rupture.geometry):
+                yield _plane_points(
+                    name, rupture, columns, *places[name], pulses.get(name)
+                )
+
+    return planes, points()
 
 
 def write_rupture(
@@ -245,8 +399,14 @@ def write_rupture(
     realisation: Realisation[SegmentRupture],
     *,
     comments: Sequence[str] = (),
+    pulses: Mapping[str, Pulses] | None = None,
 ) -> None:
     """Write drawn segments, and the rock each one read, as an SRF.
+
+    Each segment's slip rates are its stored ``pulses`` where given, and are
+    synthesised from its slip, rise time and pulse shape otherwise. Either way they
+    are single precision in metres per second before the conversion to the file's
+    units, so stored pulses that were synthesised write the same bytes.
 
     The file goes to a hidden sibling of ``path`` first and replaces ``path`` only once
     it's whole. A failed write leaves ``path`` as it was.
@@ -260,13 +420,17 @@ def write_rupture(
         hypocentre locate the planes, and each segment's pulse sets its slip rates.
     comments : sequence of str, optional
         The header's comment lines, such as the run's record, one line each.
+    pulses : Mapping of str to Pulses, optional
+        Stored slip-rate pulses, by segment name. A segment missing from it has its
+        pulses synthesised.
 
     Raises
     ------
     RuptureGeneratorError
         For a ``beta`` outside ``(0, 0.5]``, a slipping subfault's negative or
         non-finite rise time, a plane with no occupied cell to summarise in its
-        header, or points or comments the SRF writer refuses. A rise
+        header, stored pulses that do not fit their segment's cells or run end to
+        end, or points or comments the SRF writer refuses. A rise
         time under half of ``dt_s`` is no error: that subfault slips within one
         sample.
     OSError
@@ -276,27 +440,12 @@ def write_rupture(
     transformer = pyproj.Transformer.from_crs(
         realisation.crs, "EPSG:4326", always_xy=True
     )
-    hypocentre = realisation.hypocentre
-    planes: list[srf.Plane] = []
-    strikes: dict[str, CellArray] = {}
-    for name, rupture in realisation.items():
-        geometry = rupture.geometry
-        strikes[name] = true_azimuth_deg(
-            transformer, geometry.centres[..., :2], geometry.strike
-        )
-        on_segment = hypocentre if hypocentre and hypocentre.segment == name else None
-        planes.extend(_planes(name, geometry, strikes[name], on_segment, transformer))
-
+    planes, points = _srf_parts(realisation, transformer, pulses, None)
     partial = path.with_name(f".{path.name}.{secrets.token_hex(4)}.partial")
     try:
         with srf.Writer(partial, planes, comments=comments) as writer:
-            for name, rupture in realisation.items():
-                for columns in _plane_slices(rupture.geometry):
-                    writer.write(
-                        *_plane_points(
-                            name, rupture, columns, strikes[name], transformer
-                        )
-                    )
+            for plane_points, slip_rate in points:
+                writer.write(plane_points, slip_rate)
         partial.replace(path)
     except srf.SrfError as error:
         raise RuptureGeneratorError(f"{path}: {error}") from error
@@ -306,7 +455,10 @@ def write_rupture(
 
 @dataclasses.dataclass(frozen=True, eq=False)
 class SrfRupture:
-    """An SRF read back in SI: one array per point column, in file order.
+    """A rupture's points in SI, one array per point column, in SRF order.
+
+    :func:`read_rupture` reads one from an SRF, and :func:`rupture_points` makes one
+    from a drawn realisation, with the points and headers its SRF would hold.
 
     Parameters
     ----------
@@ -345,6 +497,9 @@ class SrfRupture:
     pulses_m_s : np.ndarray
         Every point's slip rate in metres per second, end to end, in single precision
         as the file holds it.
+    rise_time_s : np.ndarray or None
+        Each point's rise time in seconds, where the source records one. An SRF
+        does not, so it is ``None`` for a rupture read from one.
     """
 
     planes: tuple[srf.Plane, ...]
@@ -364,6 +519,7 @@ class SrfRupture:
     density_g_cm3: np.ndarray
     pulse_offsets: np.ndarray
     pulses_m_s: np.ndarray
+    rise_time_s: np.ndarray | None = None
 
     @property
     def rigidity_pa(self) -> np.ndarray:
@@ -436,11 +592,17 @@ def read_rupture(path: str | Path) -> SrfRupture:
         if not message.startswith(f"{path}:"):
             message = f"{path}: {message}"
         raise RuptureGeneratorError(message) from error
-    points = parsed.points
-    if points.vs is None or points.density is None:
+    if parsed.points.vs is None or parsed.points.density is None:
         raise RuptureGeneratorError(
             f"{path} is a version 1 SRF, which records no shear speed or density"
         )
+    return _from_srf(parsed)
+
+
+def _from_srf(parsed: srf.Srf) -> SrfRupture:
+    """A version 2 SRF's planes, points and pulses in SI."""
+    points = parsed.points
+    assert points.vs is not None and points.density is not None
     pulses = parsed.slip_rate.values / np.float32(CM_PER_M)
     positions = np.column_stack([points.lon, points.lat, points.dep]).astype(np.float64)
     hypocentre = None
@@ -470,4 +632,104 @@ def read_rupture(path: str | Path) -> SrfRupture:
     )
 
 
-__all__ = ["NO_HYPOCENTRE", "SrfRupture", "read_rupture", "write_rupture"]
+def _hypocentre_on_chart(
+    realisation: Realisation[SegmentRupture], transformer: pyproj.Transformer
+) -> tuple[float, float, float] | None:
+    """The hypocentre's longitude, latitude and depth in kilometres, on its chart.
+
+    The hypocentre's distances along strike and down dip are fractions of its cell's
+    steps along the chart's top row and first column, and the point is that
+    fraction of the way across the cell's own four nodes, bilinearly.
+    """
+    hypocentre = realisation.hypocentre
+    if hypocentre is None:
+        return None
+    geometry = realisation[hypocentre.segment].geometry
+    i, j = geometry.cell_at(hypocentre.strike_km, hypocentre.dip_km)
+    strike, dip = geometry.strike_arc_km, geometry.dip_arc_km
+    u = (hypocentre.strike_km - strike[j]) / (strike[j + 1] - strike[j])
+    v = (hypocentre.dip_km - dip[i]) / (dip[i + 1] - dip[i])
+    nodes = geometry.nodes[i : i + 2, j : j + 2]
+    top = (1.0 - u) * nodes[0, 0] + u * nodes[0, 1]
+    bottom = (1.0 - u) * nodes[1, 0] + u * nodes[1, 1]
+    east, north, depth_km = (1.0 - v) * top + v * bottom
+    lon, lat = to_lon_lat(transformer, east, north)
+    return float(lon), float(lat), float(depth_km)
+
+
+def rupture_points(
+    realisation: Realisation[SegmentRupture],
+    *,
+    pulses: Mapping[str, Pulses] | None = None,
+    geography: Geography | None = None,
+) -> SrfRupture:
+    """A drawn rupture's points as the SRF of it lists them, in SI.
+
+    The plane headers, points and pulses are those :func:`write_rupture` writes,
+    read back as :func:`read_rupture` reads them, in the SRF's single precision. Two
+    things an SRF cannot hold come from the draw instead: each point's rise time, and
+    the hypocentre, placed on its chart rather than read back off its plane's points.
+
+    Parameters
+    ----------
+    realisation : Realisation of SegmentRupture
+        The drawn fault system.
+    pulses : Mapping of str to Pulses, optional
+        Stored slip-rate pulses, by segment name. A segment missing from it has its
+        pulses synthesised.
+    geography : Mapping of str to tuple of np.ndarray, optional
+        Stored cell longitudes, latitudes and true strikes in degrees, by segment
+        name. A segment missing from it has them worked out from its chart.
+
+    Returns
+    -------
+    SrfRupture
+        The points, with ``rise_time_s`` set.
+
+    Raises
+    ------
+    RuptureGeneratorError
+        For stored pulses that do not fit their segment's cells or run end to end, a
+        plane with no occupied cell, or a pulse the kernel refuses.
+    """
+    transformer = pyproj.Transformer.from_crs(
+        realisation.crs, "EPSG:4326", always_xy=True
+    )
+    planes, parts = _srf_parts(realisation, transformer, pulses, geography)
+    try:
+        points, rates = zip(*parts, strict=True)
+        joined = srf.Points(
+            **{
+                field.name: np.concatenate([getattr(p, field.name) for p in points])
+                for field in dataclasses.fields(srf.Points)
+            }
+        )
+        counts = np.concatenate([np.diff(r.offsets.astype(np.int64)) for r in rates])
+        slip_rate = srf.SlipRate(
+            offsets=np.concatenate([[0], np.cumsum(counts)]).astype(np.uintp),
+            values=np.concatenate([r.values for r in rates]),
+        )
+        parsed = srf.Srf(planes, joined, slip_rate)
+    except srf.SrfError as error:
+        raise RuptureGeneratorError(str(error)) from error
+    rise_time_s = [
+        rupture.rise_time_s[:, columns][rupture.geometry.occupied[:, columns]]
+        for rupture in realisation.values()
+        for columns in _plane_slices(rupture.geometry)
+    ]
+    return dataclasses.replace(
+        _from_srf(parsed),
+        hypocentre=_hypocentre_on_chart(realisation, transformer),
+        rise_time_s=np.concatenate(rise_time_s),
+    )
+
+
+__all__ = [
+    "NO_HYPOCENTRE",
+    "Pulses",
+    "SrfRupture",
+    "read_rupture",
+    "rupture_points",
+    "synthesise",
+    "write_rupture",
+]

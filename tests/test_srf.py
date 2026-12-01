@@ -196,7 +196,7 @@ def test_the_reader_reports_pulse_duration_not_rise_time(srf_path):
     np.testing.assert_allclose(
         rupture.pulse_duration_s, np.diff(rupture.pulse_offsets) * rupture.dt_s
     )
-    assert not hasattr(rupture, "rise_time_s")
+    assert rupture.rise_time_s is None
 
 
 def test_the_reader_takes_a_pipe(srf_path, tmp_path):

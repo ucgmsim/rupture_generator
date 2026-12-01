@@ -60,6 +60,6 @@ orbit:
 # The README opens it in Rerun's web viewer at the installed rerun-sdk's version,
 # so bump the link's version whenever this recording is remade under a new one.
 maule-rrd:
-    uv run rupture-generator examples/maule.toml /tmp/maule.srf
-    uv run --extra vis rupture-view /tmp/maule.srf --save docs/maule.rrd
+    uv run rupture-generator examples/maule.toml /tmp/maule.h5
+    uv run --extra vis rupture-view /tmp/maule.h5 --save docs/maule.rrd
     @uv run --extra vis python -c "import rerun; print('README link version:', rerun.__version__)"

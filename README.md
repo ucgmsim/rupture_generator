@@ -12,8 +12,8 @@ slip field and scaling it to its own magnitude. `just hero` draws it again.*
 
 Kinematic rupture models for ground-motion simulation. Given a fault system and its
 magnitudes, the generator draws a slip distribution and works out when each subfault
-starts and how long it slips for. The result is an SRF, or a smaller file of the
-fields that makes the same SRF later.
+starts and how long it slips for. The result is a fields file, which holds every
+subfault's fields and slip-rate pulse and exports to an SRF, or an SRF directly.
 
 Built on the Graves and Pitarka generator
 ([2010](https://doi.org/10.1785/0120100057),
@@ -45,12 +45,12 @@ uv sync --all-extras    # everything below too
 ## Quick start
 
 ```sh
-uv run rupture-generator examples/alpine_hope.toml alpine_hope.srf
-uv run rupture-view alpine_hope.srf
+uv run rupture-generator examples/alpine_hope.toml alpine_hope.h5
+uv run rupture-view alpine_hope.h5
 ```
 
 A rupture is one TOML file next to its fault geometry: GeoJSON sections, GOCAD TSurf
-surfaces, or both. The SRF's header comments
+surfaces, or both. The fields file's root attributes
 record the run: the config with every default written out, and the software and
 inputs it ran with.
 
@@ -86,17 +86,26 @@ rupture front every ten seconds. [Open it in Rerun's web viewer](https://app.rer
 
 ## Command line
 
-| Command                                   | Effect                                            |
-|-------------------------------------------|---------------------------------------------------|
-| `rupture-generator rupture.toml out.srf`  | Draw a rupture and write its SRF                  |
-| `rupture-generator rupture.toml out.h5`   | Draw a rupture and write its fields, `.h5` or `.nc` |
-| `rupture-generator fields.h5 out.srf`     | Write the SRF of a stored draw                     |
-| `rupture-view out.srf`                    | Watch the rupture in Rerun, with the `vis` extra  |
-| `rupture-view out.srf --save out.rrd`     | Save a Rerun recording instead                    |
+| Command                                   | Effect                                                |
+|-------------------------------------------|-------------------------------------------------------|
+| `rupture-generator rupture.toml out.h5`   | Draw a rupture and write its fields file, `.h5` or `.nc` |
+| `rupture-to-srf out.h5 out.srf`           | Export a fields file's rupture as an SRF              |
+| `rupture-generator rupture.toml out.srf`  | Draw a rupture and write its SRF directly             |
+| `rupture-generator out.h5 out.srf`        | The same export as `rupture-to-srf`                   |
+| `rupture-view out.h5`                     | Watch the rupture in Rerun, with the `vis` extra; an `.srf` works too |
+| `rupture-view out.h5 --save out.rrd`      | Save a Rerun recording instead                        |
 
-A fields file is a fraction of the SRF's size because it doesn't contain full
-slip time functions and instead describes the functional form of the slip time
-function at each point.
+The fields file is the primary output: an xarray DataTree in HDF5, one group per
+segment, binary and compressed. It holds every drawn field in double precision on
+the segment's `(dip, strike)` grid, with the chart's nodes, each cell's WGS84
+position, strike, dip and area, and each subfault's slip-rate pulse in single
+precision, as an SRF holds it. Its `format_version` attribute names its layout,
+and `rupture_generator/formats/fields.py` describes it. Any HDF5 or netCDF reader
+opens it, and `xarray.open_datatree(path, engine="h5netcdf")` reads it whole.
+
+An SRF is an export of it. `rupture-to-srf` writes the file's own pulses, and its
+SRF is byte for byte the one `rupture-generator` writes directly from the same
+draw. Both keep the run's record.
 
 The rupture viewer can be used to see an interactive 3D visualisation of a generated rupture.
 
@@ -106,7 +115,8 @@ The rupture viewer can be used to see an interactive 3D visualisation of a gener
 La Mar earthquake's finite-fault model, 86.5 s in, once every subfault has slipped.
 Slip builds up on `hot` as each subfault's pulse runs, while the panels on the left
 give the rupture's statistics, the distribution of slip so far, and the moment rate.
-The tabs switch the fault to onset, pulse duration, or rake. Rupture parameters in
+The tabs switch the fault to onset, rise time, or rake; an SRF records no rise
+time, so for one the viewer shows each pulse's duration instead. Rupture parameters in
 this scenario are illustrative only and not fit to the actual event.*
 
 ---
