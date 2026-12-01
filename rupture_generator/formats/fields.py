@@ -48,7 +48,7 @@ from rupture_generator.errors import RuptureGeneratorError
 from rupture_generator.formats.srf import (
     Geography,
     Pulses,
-    SrfRupture,
+    RupturePoints,
     rupture_points,
     synthesise,
     write_rupture,
@@ -265,7 +265,7 @@ def read_fields(path: Path | str) -> Realisation[SegmentRupture]:
     return _read(path)[0]
 
 
-def read_points(path: Path | str) -> SrfRupture:
+def read_points(path: Path | str) -> RupturePoints:
     """Read a fields file's points, as the SRF :func:`fields_to_srf` writes lists them.
 
     The points' positions, strikes and pulses are the file's own, and their rise
@@ -278,7 +278,7 @@ def read_points(path: Path | str) -> SrfRupture:
 
     Returns
     -------
-    SrfRupture
+    RupturePoints
         The points in SI, with ``rise_time_s`` set.
 
     Raises

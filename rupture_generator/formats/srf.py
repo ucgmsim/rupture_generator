@@ -454,7 +454,7 @@ def write_rupture(
 
 
 @dataclasses.dataclass(frozen=True, eq=False)
-class SrfRupture:
+class RupturePoints:
     """A rupture's points in SI, one array per point column, in SRF order.
 
     :func:`read_rupture` reads one from an SRF, and :func:`rupture_points` makes one
@@ -559,7 +559,7 @@ def _hypocentre(plane: srf.Plane, positions: np.ndarray) -> tuple[float, float, 
     return float(lon), float(lat), float(depth)
 
 
-def read_rupture(path: str | Path) -> SrfRupture:
+def read_rupture(path: str | Path) -> RupturePoints:
     """Read a version 2 SRF, as :func:`write_rupture` writes, into SI.
 
     Only the ``slip1`` component comes back, the only one this package writes. A
@@ -573,7 +573,7 @@ def read_rupture(path: str | Path) -> SrfRupture:
 
     Returns
     -------
-    SrfRupture
+    RupturePoints
         The file's points and pulses, in SI.
 
     Raises
@@ -599,7 +599,7 @@ def read_rupture(path: str | Path) -> SrfRupture:
     return _from_srf(parsed)
 
 
-def _from_srf(parsed: srf.Srf) -> SrfRupture:
+def _from_srf(parsed: srf.Srf) -> RupturePoints:
     """A version 2 SRF's planes, points and pulses in SI."""
     points = parsed.points
     assert points.vs is not None and points.density is not None
@@ -611,7 +611,7 @@ def _from_srf(parsed: srf.Srf) -> SrfRupture:
             grid = positions[run].reshape(plane.ndip, plane.nstk, 3)
             hypocentre = _hypocentre(plane, grid)
             break
-    return SrfRupture(
+    return RupturePoints(
         planes=tuple(parsed.planes),
         hypocentre=hypocentre,
         lon_deg=points.lon.astype(np.float64),
@@ -662,7 +662,7 @@ def rupture_points(
     *,
     pulses: Mapping[str, Pulses] | None = None,
     geography: Geography | None = None,
-) -> SrfRupture:
+) -> RupturePoints:
     """A drawn rupture's points as the SRF of it lists them, in SI.
 
     The plane headers, points and pulses are those :func:`write_rupture` writes,
@@ -683,7 +683,7 @@ def rupture_points(
 
     Returns
     -------
-    SrfRupture
+    RupturePoints
         The points, with ``rise_time_s`` set.
 
     Raises
@@ -727,7 +727,7 @@ def rupture_points(
 __all__ = [
     "NO_HYPOCENTRE",
     "Pulses",
-    "SrfRupture",
+    "RupturePoints",
     "read_rupture",
     "rupture_points",
     "synthesise",

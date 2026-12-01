@@ -60,7 +60,7 @@ def test_each_segment_is_a_group_with_units(fields_path, ruptures):
     with xr.open_datatree(fields_path, engine="h5netcdf") as tree:
         assert list(tree.dataset["segment"].values) == list(ruptures)
         for name, rupture in ruptures.items():
-            group = tree[name]
+            group = tree[name].dataset
             assert group["slip_m"].dims == ("dip", "strike")
             assert group["slip_m"].shape == rupture.geometry.cells
             assert group["slip_m"].attrs["units"] == "m"
@@ -184,7 +184,7 @@ def test_a_file_without_a_format_version_is_refused(tmp_path, fields_path):
 
 def test_a_file_without_its_pulses_is_refused(tmp_path, fields_path):
     copy = _copy(fields_path, tmp_path)
-    segment = read_fields(copy).hypocentre.segment
+    segment = next(iter(read_fields(copy)))
     with h5py.File(copy, "a") as handle:
         del handle[f"{segment}/slip_rate_m_s"]
     with pytest.raises(RuptureGeneratorError, match="not a fields file"):
@@ -207,7 +207,7 @@ def test_the_geographic_variables_are_what_the_srf_records(
     area_m2 = []
     with xr.open_datatree(fields_path, engine="h5netcdf") as tree:
         for name, rupture in ruptures.items():
-            group = tree[name]
+            group = tree[name].dataset
             for variable, values in stored.items():
                 assert group[variable].dims == ("dip", "strike")
                 assert group[variable].attrs["units"].startswith("degree")
@@ -231,7 +231,7 @@ def test_each_stored_pulse_is_its_srf_points_slip_rate(request, tmp_path, draw):
     with xr.open_datatree(fields, engine="h5netcdf") as tree:
         for name, rupture in realisation.items():
             assert rupture.beta is not None
-            group = tree[name]
+            group = tree[name].dataset
             assert group["slip_rate_m_s"].dims == ("sample",)
             assert group["slip_rate_m_s"].dtype == np.float32
             assert group["slip_rate_m_s"].attrs["units"] == "m s-1"
@@ -254,7 +254,7 @@ def test_each_stored_pulse_is_its_srf_points_slip_rate(request, tmp_path, draw):
 
 def test_conversion_writes_the_files_own_pulses(tmp_path, fields_path, srf_path):
     copy = _copy(fields_path, tmp_path)
-    segment = read_fields(copy).hypocentre.segment
+    segment = next(iter(read_fields(copy)))
     with h5py.File(copy, "a") as handle:
         handle[f"{segment}/slip_rate_m_s"][...] *= np.float32(2.0)
     converted = tmp_path / "doubled.srf"
@@ -273,7 +273,7 @@ def test_conversion_writes_the_files_own_pulses(tmp_path, fields_path, srf_path)
 
 def test_pulses_that_do_not_run_end_to_end_are_refused(tmp_path, fields_path):
     copy = _copy(fields_path, tmp_path)
-    segment = read_fields(copy).hypocentre.segment
+    segment = next(iter(read_fields(copy)))
     with h5py.File(copy, "a") as handle:
         samples = handle[f"{segment}/pulse_samples"]
         changed = samples[...]

@@ -32,7 +32,7 @@ from numpy.typing import ArrayLike
 
 from rupture_generator.errors import RuptureGeneratorError
 from rupture_generator.formats.fields import SUFFIXES, read_points
-from rupture_generator.formats.srf import SrfRupture, read_rupture
+from rupture_generator.formats.srf import RupturePoints, read_rupture
 from rupture_generator.geometry.crs import M_PER_KM
 from rupture_generator.rupture.source import magnitude_from_moment
 
@@ -110,7 +110,7 @@ BINS = 40
 """Histogram bins per field."""
 
 
-def _duration(rupture: SrfRupture) -> tuple[str, np.ndarray]:
+def _duration(rupture: RupturePoints) -> tuple[str, np.ndarray]:
     """How long each point slips, and what to call it.
 
     Rise time where the input records it. An SRF does not, so for one it is the
@@ -121,7 +121,7 @@ def _duration(rupture: SrfRupture) -> tuple[str, np.ndarray]:
     return "rise time", rupture.rise_time_s
 
 
-def _tabs(rupture: SrfRupture) -> dict[str, str]:
+def _tabs(rupture: RupturePoints) -> dict[str, str]:
     """Each field's entity path component and its tab's name, in tab order."""
     duration = _duration(rupture)[0]
     return {
@@ -152,7 +152,7 @@ def _histogram(values: np.ndarray, low: float, high: float) -> "rr.BarChart":
     )
 
 
-def _positions_km(rupture: SrfRupture) -> tuple[np.ndarray, np.ndarray | None]:
+def _positions_km(rupture: RupturePoints) -> tuple[np.ndarray, np.ndarray | None]:
     """Each point's cell, ``(points, 4, 3)``, and the hypocentre, in the viewer's frame."""
     frame = pyproj.Transformer.from_crs(
         "EPSG:4326",
@@ -280,7 +280,7 @@ def _isochrones(values: np.ndarray, positions: np.ndarray, level: float) -> np.n
 
 
 def _onset_contours(
-    rupture: SrfRupture, corners: np.ndarray, lift_km: float
+    rupture: RupturePoints, corners: np.ndarray, lift_km: float
 ) -> tuple[np.ndarray, np.ndarray, list[str]]:
     """Isochrones of onset, plane by plane, and one labelled anchor per line.
 
@@ -315,7 +315,7 @@ def _onset_contours(
     return np.concatenate(lines), np.array(anchors), labels
 
 
-def _slip_directions(rupture: SrfRupture, corners: np.ndarray) -> np.ndarray:
+def _slip_directions(rupture: RupturePoints, corners: np.ndarray) -> np.ndarray:
     """Unit vectors each point slipped along: ``cos(rake)`` along strike plus
     ``sin(rake)`` up dip, read off the cells :func:`_positions_km` draws.
 
@@ -332,7 +332,7 @@ def _slip_directions(rupture: SrfRupture, corners: np.ndarray) -> np.ndarray:
     return along * np.cos(rake) + up_dip * np.sin(rake)
 
 
-def _slip_by(rupture: SrfRupture, times_s: Iterable[float]) -> Iterator[np.ndarray]:
+def _slip_by(rupture: RupturePoints, times_s: Iterable[float]) -> Iterator[np.ndarray]:
     """Slip so far at each time, metres, one value per point.
 
     One running sum over every pulse laid end to end, in double precision. A point's
@@ -350,7 +350,7 @@ def _slip_by(rupture: SrfRupture, times_s: Iterable[float]) -> Iterator[np.ndarr
         yield (integral[starts + taken] - before) * rupture.dt_s
 
 
-def _statistics(rupture: SrfRupture) -> str:
+def _statistics(rupture: RupturePoints) -> str:
     """The rupture in a few lines of Markdown."""
     moment = float(np.sum(rupture.rigidity_pa * rupture.area_m2 * rupture.slip_m))
     slipping = rupture.slip_m > 0
@@ -417,7 +417,7 @@ def _layout(tabs: dict[str, str]) -> "rrb.Blueprint":
     )
 
 
-def _log(rupture: SrfRupture, step_s: float) -> None:
+def _log(rupture: RupturePoints, step_s: float) -> None:
     """Log the static fields once, then slip and moment on the rupture's timeline."""
     import rerun as rr
 
