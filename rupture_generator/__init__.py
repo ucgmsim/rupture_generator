@@ -9,9 +9,10 @@ The library is plain data and plain functions, and the usual run is five calls::
     drawn = generate(realisation, medium, sources, RuptureModel(), seed=seed)
     write_rupture(path, drawn)
 
-:func:`write_fields` stores the drawn fields instead, a fraction of the SRF's size,
-and :func:`~rupture_generator.formats.fields.fields_to_srf` makes the SRF from them
-later.
+:func:`write_fields` stores the draw instead, as a compressed HDF5 file of its fields
+in double precision and its slip-rate pulses in single precision, and
+:func:`~rupture_generator.formats.fields.fields_to_srf` exports the SRF from it with
+the file's own pulses.
 
 :mod:`rupture_generator.config` builds the same inputs from a TOML file, and the
 command line runs that file. :func:`embed` keeps the last 128 noise embeddings, two

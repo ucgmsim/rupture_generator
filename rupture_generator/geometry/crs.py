@@ -13,6 +13,7 @@ import numpy as np
 import pyproj
 
 from rupture_generator.errors import RuptureGeneratorError
+from rupture_generator.geometry.geometry import CellArray, Geometry
 
 AREA_MARGIN_DEG = 3.0
 """How far past its area of use, in degrees, a CRS may still place a fault.
@@ -198,6 +199,34 @@ def to_lon_lat(
     return np.asarray(lon), np.asarray(lat)
 
 
+def cell_lon_lat_strike(
+    transformer: pyproj.Transformer, geometry: Geometry
+) -> tuple[CellArray, CellArray, CellArray]:
+    """Each cell centre's WGS84 position and its strike as a true azimuth.
+
+    Every cell of the chart gets values, occupied or not.
+
+    Parameters
+    ----------
+    transformer : pyproj.Transformer
+        Takes the chart's projected CRS, in metres, to WGS84 longitude and latitude.
+    geometry : Geometry
+        The chart.
+
+    Returns
+    -------
+    lon_deg, lat_deg : CellArray
+        Each cell centre's longitude and latitude in degrees, ``(dip, strike)``.
+    strike_deg : CellArray
+        Each cell's :attr:`Geometry.strike` as a true azimuth in ``[0, 360)``
+        degrees, from :func:`true_azimuth_deg`.
+    """
+    centres_km = geometry.centres
+    lon_deg, lat_deg = to_lon_lat(transformer, centres_km[..., 0], centres_km[..., 1])
+    strike_deg = true_azimuth_deg(transformer, centres_km[..., :2], geometry.strike)
+    return lon_deg, lat_deg, strike_deg
+
+
 def _describe(crs: pyproj.CRS) -> str:
     """A CRS as its code and name, for an error message."""
     authority = crs.to_authority()
@@ -250,6 +279,7 @@ __all__ = [
     "AREA_MARGIN_DEG",
     "AZIMUTH_STEP_KM",
     "MAXIMUM_SCALE_ERROR",
+    "cell_lon_lat_strike",
     "check_coverage",
     "projected_crs",
     "to_lon_lat",

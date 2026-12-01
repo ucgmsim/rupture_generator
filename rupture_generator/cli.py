@@ -1,13 +1,14 @@
-"""``rupture-generator INPUT OUTPUT``: draw a rupture, or turn stored fields into an SRF.
+"""The command line: draw a rupture, and turn stored fields into an SRF.
 
-Everything here is a library call. A TOML ``INPUT`` is a rupture file to draw, and
-``OUTPUT``'s suffix picks what to write: ``.srf`` for an SRF, or ``.h5`` or ``.nc`` for
-the drawn fields, which make an SRF later. A fields file as ``INPUT`` writes its SRF to
-``OUTPUT``.
+Everything here is a library call. ``rupture-generator INPUT OUTPUT`` takes a TOML
+``INPUT``, a rupture file to draw, and ``OUTPUT``'s suffix picks what to write: ``.h5``
+or ``.nc`` for the fields file, :mod:`rupture_generator.formats.fields`, or ``.srf``
+for an SRF. ``rupture-to-srf FIELDS OUTPUT`` writes a fields file's SRF, as
+``rupture-generator`` does given a fields file as ``INPUT``.
 
 Each draw keeps its run record, :mod:`rupture_generator.record`: the config with every
-default written out, the software that ran it and the digests of its inputs. An SRF
-stores it in its header's comment lines, and a fields file in its root attributes. The
+default written out, the software that ran it and the digests of its inputs. A fields
+file stores it in its root attributes, and an SRF in its header's comment lines. The
 SRF made from a fields file keeps the fields file's record.
 """
 
@@ -69,8 +70,8 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="rupture-generator",
         description=(
-            "Draw a kinematic rupture from a TOML file and write it as an SRF (.srf) "
-            f"or as its fields ({', '.join(SUFFIXES)}). Given a fields file, write "
+            "Draw a kinematic rupture from a TOML file and write its fields "
+            f"({', '.join(SUFFIXES)}) or an SRF (.srf). Given a fields file, write "
             "its SRF."
         ),
     )
@@ -90,6 +91,37 @@ def main(argv: list[str] | None = None) -> int:
             _draw(args.input, args.output)
     except (RuptureGeneratorError, OSError) as error:
         print(f"rupture-generator: {error}", file=sys.stderr)
+        return 2
+    return 0
+
+
+def to_srf(argv: list[str] | None = None) -> int:
+    """Run ``rupture-to-srf``, which writes a fields file's SRF.
+
+    Parameters
+    ----------
+    argv : list of str, optional
+        The arguments after the program name. ``None`` reads them from
+        :data:`sys.argv`.
+
+    Returns
+    -------
+    int
+        The exit status: 0 on success, 2 when the input is not a fields file or a
+        file read or write fails.
+    """
+    parser = argparse.ArgumentParser(
+        prog="rupture-to-srf",
+        description="Write the SRF of a rupture stored in a fields file.",
+    )
+    parser.add_argument("fields", type=Path, help="the fields file")
+    parser.add_argument("output", type=Path, help="where to write the SRF")
+    args = parser.parse_args(argv)
+
+    try:
+        fields_to_srf(args.fields, args.output)
+    except (RuptureGeneratorError, OSError) as error:
+        print(f"rupture-to-srf: {error}", file=sys.stderr)
         return 2
     return 0
 

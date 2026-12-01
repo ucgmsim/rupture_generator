@@ -5,6 +5,7 @@ import warnings
 import numpy as np
 import pytest
 
+from rupture_generator.formats.fields import read_points, write_fields
 from rupture_generator.formats.srf import read_rupture, write_rupture
 
 pytest.importorskip("rerun")
@@ -22,6 +23,7 @@ from rupture_generator.view import (
     _slip_by,
     _slip_directions,
     _statistics,
+    _tabs,
     main,
 )
 
@@ -29,6 +31,18 @@ from rupture_generator.view import (
 @pytest.fixture(scope="module")
 def rupture(srf_path):
     return read_rupture(srf_path)
+
+
+@pytest.fixture(scope="module")
+def fields_path(tmp_path_factory, ruptures):
+    path = tmp_path_factory.mktemp("fields") / "rupture.h5"
+    write_fields(path, ruptures)
+    return path
+
+
+@pytest.fixture(scope="module")
+def stored(fields_path):
+    return read_points(fields_path)
 
 
 def test_quads_have_the_files_areas(rupture):
@@ -168,3 +182,78 @@ def test_without_rerun_the_viewer_says_what_to_install(srf_path, monkeypatch, ca
     monkeypatch.setitem(sys.modules, "rerun", None)
     assert main([str(srf_path)]) == 2
     assert "rupture-generator[vis]" in capsys.readouterr().err
+
+
+POINT_COLUMNS = (
+    "lon_deg",
+    "lat_deg",
+    "depth_km",
+    "strike_deg",
+    "dip_deg",
+    "area_m2",
+    "onset_s",
+    "dt_s",
+    "rake_deg",
+    "slip_m",
+    "shear_speed_km_s",
+    "density_g_cm3",
+    "pulse_offsets",
+    "pulses_m_s",
+)
+
+
+def test_a_fields_file_gives_the_points_of_its_srf(stored, rupture):
+    assert [(p.nstk, p.ndip) for p in stored.planes] == [
+        (p.nstk, p.ndip) for p in rupture.planes
+    ]
+    for column in POINT_COLUMNS:
+        np.testing.assert_allclose(
+            getattr(stored, column), getattr(rupture, column), rtol=1e-6, err_msg=column
+        )
+    np.testing.assert_allclose(
+        _positions_km(stored)[0], _positions_km(rupture)[0], atol=1e-6
+    )
+    times_s = np.linspace(rupture.onset_s.min(), rupture.onset_s.max() + 10.0, 7)
+    for from_fields, from_srf in zip(
+        _slip_by(stored, times_s), _slip_by(rupture, times_s), strict=True
+    ):
+        np.testing.assert_allclose(from_fields, from_srf, rtol=1e-6, atol=1e-9)
+
+
+def test_a_fields_file_shows_rise_time_and_an_srf_pulse_duration(
+    stored, rupture, ruptures
+):
+    assert "rise time" in _statistics(stored)
+    assert "pulse duration" not in _statistics(stored)
+    assert "pulse duration" in _statistics(rupture)
+    assert "rise_time" in _tabs(stored)
+    assert "pulse_duration" in _tabs(rupture)
+    drawn = np.concatenate(
+        [r.rise_time_s[r.geometry.occupied] for r in ruptures.values()]
+    )
+    np.testing.assert_array_equal(np.sort(stored.rise_time_s), np.sort(drawn))
+
+
+def test_the_hypocentre_from_a_fields_file_is_the_srfs(stored, rupture):
+    from_fields, from_srf = _positions_km(stored)[1], _positions_km(rupture)[1]
+    assert from_fields is not None and from_srf is not None
+    # The SRF's is a bilinear reading of single-precision cell centres, which is
+    # exact on a flat plane and good to a metre or so.
+    np.testing.assert_allclose(from_fields, from_srf, atol=0.01)
+
+
+def test_a_recording_is_written_from_a_fields_file(fields_path, tmp_path):
+    recording = tmp_path / "rupture.rrd"
+    assert main([str(fields_path), "--save", str(recording)]) == 0
+    assert recording.stat().st_size > 0
+
+
+def test_an_unreadable_fields_file_exits_with_two(tmp_path, capsys):
+    missing = tmp_path / "missing.h5"
+    assert main([str(missing), "--save", str(tmp_path / "x.rrd")]) == 2
+    assert capsys.readouterr().err.startswith("rupture-view: ")
+    garbage = tmp_path / "garbage.nc"
+    garbage.write_text("not a fields file\n")
+    assert main([str(garbage), "--save", str(tmp_path / "y.rrd")]) == 2
+    assert capsys.readouterr().err.startswith("rupture-view: ")
+    assert not (tmp_path / "y.rrd").exists()
