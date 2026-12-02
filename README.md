@@ -165,11 +165,6 @@ A `ramp` takes a `centre` and a `half_width` in the covariate's units, and the v
 the `values` there. A profile whose points all lie outside its covariate's range,
 such as a ramp centred at 6.5 on `dip_fraction`, is refused.
 
-The names from when every profile was of depth, `centre_km`, `half_width_km`,
-`shallow`, `deep` and `depth_km`, still read the same, with two exceptions:
-- `depth_km` works only on a profile of depth.
-- `centre_km` and `half_width_km` work only on a covariate in kilometres.
-
 ```toml
 # Graves & Pitarka's hybrid slip noise, crossfaded 30% of the way down dip rather
 # than at 6.5 km depth.

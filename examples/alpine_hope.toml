@@ -181,7 +181,7 @@ coefficient_of_variation = 0.75
 
 [rise.factor]
 type = "profile"
-depth_km = [
+at = [
     5.0,
     8.0,
     15.0,
@@ -196,10 +196,10 @@ values = [
 
 [rise.slip_weight]
 type = "ramp"
-centre_km = 2.0
-half_width_km = 1.0
-shallow = 0.0
-deep = 1.0
+centre = 2.0
+half_width = 1.0
+below = 0.0
+above = 1.0
 
 [rake]
 sigma_deg = 15.0
@@ -209,7 +209,7 @@ velocity_fraction = 0.8
 
 [speed.factor]
 type = "profile"
-depth_km = [
+at = [
     5.0,
     8.0,
     15.0,
@@ -233,7 +233,7 @@ dt_s = 0.005
 
 [pulse.beta]
 type = "ramp"
-centre_km = 2.0
-half_width_km = 1.0
-shallow = 0.5
-deep = 0.13
+centre = 2.0
+half_width = 1.0
+below = 0.5
+above = 0.13

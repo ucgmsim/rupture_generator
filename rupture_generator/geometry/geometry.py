@@ -372,16 +372,13 @@ class Geometry:
     def _edge_sides(self, axis: int, *, reverse: bool) -> np.ndarray:
         """The midpoints of one edge's sides, on the half-spacing lattice.
 
-        The edge is the outer side of each column's first fault cell (``axis = 0``,
-        the up-dip edge), its last (``reverse``, the down-dip edge), or each row's
-        first or last (``axis = 1``, the ends), where the edge runs within
-        :data:`EDGE_MAX_ANGLE_DEG` of its own direction: where those sides, over the
-        lines within :data:`EDGE_WINDOW_KM` to either side, move along the axis in
-        all, step by step, by no more than the tangent of that angle times how far
-        they move across it. Their total movement, not their net, so the two flanks of
-        a ridge don't cancel. A ragged or oblique stretch of outline steps down the
-        chart a cell or more per line, so it is a side of the fault rather than a run
-        of tops. An edge no line qualifies for takes every line.
+        ``axis = 0`` is the up-dip edge, or the down-dip edge when ``reverse``, and
+        ``axis = 1`` the two ends. For the up-dip edge, take the top of each column's
+        first fault cell. A top is on the edge where the tops within
+        :data:`EDGE_WINDOW_KM` to either side slope at most
+        :data:`EDGE_MAX_ANGLE_DEG` from strike. The slope is the sum of the tops'
+        steps down dip, each taken as positive, over the window's width. If no top
+        qualifies, all do. The other edges are found the same way.
         """
         occupied = self.occupied
         lines = np.flatnonzero(occupied.any(axis=axis))

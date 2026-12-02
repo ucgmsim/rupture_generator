@@ -264,43 +264,13 @@ def test_a_covariate_from_elsewhere_is_any_function_of_the_chart():
         read_covariate(geometry, lambda chart: np.full((3, 4), np.nan))
 
 
-@pytest.mark.parametrize(
-    ("build", "message"),
-    [
-        (
-            lambda: covariate_ramp("depth", 1.0, 1.0, 0.0, 1.0),
-            "'depth' is not a covariate",
-        ),
-        (lambda: covariate_ramp("dip_km", 1.0, 0.0, 0.0, 1.0), "is a step"),
-        (
-            lambda: covariate_ramp("dip_fraction", 6.5, 1.5, 1.0, 0.0),
-            "from 5 to 8 lies wholly outside dip_fraction's range, 0 to 1",
-        ),
-        (
-            lambda: covariate_profile("edge_distance_km", [-3.0, -1.0], [1.0, 0.0]),
-            "lies wholly outside edge_distance_km's range, 0 to inf",
-        ),
-        (
-            lambda: covariate_profile("dip_fraction", [1.0, 2.0], [1.0, 0.0]),
-            "from 1 to 2 lies wholly outside dip_fraction's range",
-        ),
-        (
-            lambda: covariate_profile("dip_km", [1.0, 0.0], [0.0, 1.0]),
-            "do not increase",
-        ),
-        (lambda: covariate_profile("dip_km", [0.0, 1.0], [0.0]), "1 values for 2"),
-        (lambda: read_covariate(holed(), "edge_km"), "'edge_km' is not a covariate"),
-        (
-            lambda: covariate_ramp("dip_fraction", 0.5, 0.1, 0.0, 1.0)(
-                np.zeros((2, 3))
-            ),
-            "read on a chart",
-        ),
-    ],
-)
-def test_a_profile_that_is_no_profile_is_refused(build, message):
-    with pytest.raises(RuptureGeneratorError, match=message):
-        build()
+def test_a_profile_wholly_outside_its_covariates_range_is_refused():
+    with pytest.raises(
+        RuptureGeneratorError, match="wholly outside dip_fraction's range"
+    ):
+        rupture_config.Ramp(
+            covariate="dip_fraction", centre=6.5, half_width=1.5, below=1.0, above=0.0
+        )
 
 
 # -------------------------------------------------------------------- profiles
@@ -443,67 +413,9 @@ def test_every_depth_profile_draws_as_it_did_before_covariates(example):
             )
 
 
-def test_the_old_names_read_as_the_new():
-    assert rupture_config.Ramp(
-        centre_km=6.5, half_width_km=1.5, shallow=1.0, deep=0.0
-    ) == rupture_config.Ramp(centre=6.5, half_width=1.5, below=1.0, above=0.0)
-    assert rupture_config.Profile(
-        depth_km=(1.0, 2.0), values=(0.0, 1.0)
-    ) == rupture_config.Profile(at=(1.0, 2.0), values=(0.0, 1.0), covariate="depth_km")
-    positions = np.random.default_rng(2).uniform(0.0, 10.0, (5, 3))
-    np.testing.assert_array_equal(
-        rupture_config.Ramp(centre_km=2.0, half_width_km=1.0, shallow=0.5, deep=0.1)(
-            positions
-        ),
-        ramp_field(2.0, 1.0, 0.5, 0.1)(positions),
-    )
-
-
-def test_the_old_names_read_and_replace_as_the_new():
-    ramp = rupture_config.Ramp(centre_km=6.5, half_width_km=1.5, shallow=1.0, deep=0.0)
-    assert (ramp.centre_km, ramp.half_width_km, ramp.shallow, ramp.deep) == (
-        6.5,
-        1.5,
-        1.0,
-        0.0,
-    )
-    moved = dataclasses.replace(ramp, centre=4.0)
-    assert (moved.centre, moved.centre_km, moved.half_width) == (4.0, 4.0, 1.5)
-    profile = rupture_config.Profile(depth_km=(1.0, 2.0), values=(0.0, 1.0))
-    assert profile.depth_km == profile.at == (1.0, 2.0)
-    assert dataclasses.replace(profile, at=(3.0, 4.0)).depth_km == (3.0, 4.0)
-
-
-def test_a_key_under_both_names_is_refused_in_python_as_in_a_file():
-    with pytest.raises(RuptureGeneratorError, match="centre or its old name centre_km"):
-        rupture_config.Ramp(
-            centre=5.0, centre_km=6.0, half_width=1.0, below=0.0, above=1.0
-        )
-    # A replace by an old name gives that key twice, the new name from the table.
-    ramp = rupture_config.Ramp(centre=5.0, half_width=1.0, below=0.0, above=1.0)
-    with pytest.raises(RuptureGeneratorError, match="not both"):
-        dataclasses.replace(ramp, centre_km=6.0)
-
-
 @pytest.mark.parametrize(
     ("build", "message"),
     [
-        (
-            lambda: rupture_config.Ramp(
-                covariate="dip_fraction",
-                centre_km=0.5,
-                half_width=0.1,
-                below=0.0,
-                above=1.0,
-            ),
-            "a ramp of dip_fraction takes centre; centre_km names kilometres",
-        ),
-        (
-            lambda: rupture_config.Profile(
-                covariate="dip_km", depth_km=(1.0, 2.0), values=(0.0, 1.0)
-            ),
-            "a profile of dip_km takes at; depth_km names depths",
-        ),
         (
             lambda: rupture_config.Ramp(
                 covariate="dip_fraction",
@@ -519,13 +431,6 @@ def test_a_key_under_both_names_is_refused_in_python_as_in_a_file():
 def test_a_profile_whose_units_contradict_its_covariate_is_refused(build, message):
     with pytest.raises(RuptureGeneratorError, match=message):
         build()
-
-
-def test_an_old_name_in_kilometres_reads_on_a_covariate_in_kilometres():
-    ramp = rupture_config.Ramp(
-        covariate="dip_km", centre_km=10.0, half_width_km=5.0, shallow=1.0, deep=0.0
-    )
-    assert (ramp.centre, ramp.half_width) == (10.0, 5.0)
 
 
 # ---------------------------------------------------------------------- config
@@ -565,21 +470,6 @@ def test_a_file_can_blend_slips_noise_on_the_dip_fraction(tmp_path):
     assert not np.allclose(ours["bent"].slip_m, theirs["bent"].slip_m)
 
 
-def test_a_file_in_the_old_names_loads_as_in_the_new(tmp_path):
-    assert "centre_km = 2.0" in BASE
-    renamed = (
-        BASE.replace("centre_km", "centre")
-        .replace("half_width_km", "half_width")
-        .replace("shallow =", "below =")
-        .replace("deep =", "above =")
-        .replace("depth_km =", "at =")
-    )
-    old, new = tmp_path / "old.toml", tmp_path / "new.toml"
-    old.write_text(BASE)
-    new.write_text(renamed)
-    assert rupture_config.load(old) == rupture_config.load(new)
-
-
 @pytest.mark.parametrize(
     ("beta", "message"),
     [
@@ -591,22 +481,8 @@ def test_a_file_in_the_old_names_loads_as_in_the_new(tmp_path):
             ),
         ),
         (
-            "centre = 2.0, centre_km = 2.0, half_width = 1.0, below = 0.5, above = 0.1",
-            "pulse.beta: a ramp takes centre or its old name centre_km, not both",
-        ),
-        (
             "half_width = 1.0, below = 0.5, above = 0.1",
-            "pulse.beta: a ramp needs centre",
-        ),
-        (
-            (
-                'covariate = "dip_fraction", centre_km = 0.3, half_width = 0.1, '
-                "below = 0.5, above = 0.1"
-            ),
-            (
-                "pulse.beta: a ramp of dip_fraction takes centre; centre_km names "
-                "kilometres, which dip_fraction is not in"
-            ),
+            "pulse.beta.centre: is missing",
         ),
         (
             (

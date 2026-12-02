@@ -74,10 +74,9 @@ def test_defaults_are_the_librarys():
         ("seed = 7\n", "", "seed: is missing"),
         ("seed = 7\n", "seed = -7\n", "seed: a seed is a non-negative integer"),
         ("seed = 7\n", "seed = 7.5\n", "seed: a seed is a non-negative integer"),
-        # An old name reads as its new one, which the error then names.
         (
-            "centre_km = 2.0",
-            'centre_km = "two"',
+            "centre = 2.0",
+            'centre = "two"',
             "rise.slip_weight.centre:",
         ),
         (
