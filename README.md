@@ -26,7 +26,7 @@ Built on the Graves and Pitarka generator
 ## Build
 
 The hot kernels are a Rust extension, built with
-[setuptools-rust](https://github.com/PyO3/setuptools-rust). Requires Python 3.14 or
+[setuptools-rust](https://github.com/PyO3/setuptools-rust). Requires Python 3.12 or
 newer and a stable Rust toolchain.
 
 ```sh

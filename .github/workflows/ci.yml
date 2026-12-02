@@ -18,3 +18,17 @@ jobs:
       enable-coverage: true
       cov-package: rupture_generator
       cov-fail-under: 95
+
+  # The shared workflow tests on the interpreter .python-version names (3.14).
+  # This runs the suite on the oldest one requires-python allows, which the
+  # published wheels also cover.
+  pytest-minimum-python:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - run: uv run --python 3.12 --extra test --extra vis pytest tests
