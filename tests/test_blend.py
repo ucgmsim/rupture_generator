@@ -136,10 +136,10 @@ NOISE = """
 [[slip.noise]]
 relation = { strike_offset = 1.67, dip_exponent = 0.5, dip_offset = 1.69, dip_saturation = 6.3 }
 hurst = 0.6
-weight = { type = "ramp", centre_km = 6.5, half_width_km = 1.5, shallow = 1.0, deep = 0.0 }
+weight = { type = "ramp", centre = 6.5, half_width = 1.5, below = 1.0, above = 0.0 }
 
 [[slip.noise]]
-weight = { type = "ramp", centre_km = 6.5, half_width_km = 1.5, shallow = 0.0, deep = 1.0 }
+weight = { type = "ramp", centre = 6.5, half_width = 1.5, below = 0.0, above = 1.0 }
 
 [[perturbation.noise]]
 """

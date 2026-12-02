@@ -75,9 +75,9 @@ def test_defaults_are_the_librarys():
         ("seed = 7\n", "seed = -7\n", "seed: a seed is a non-negative integer"),
         ("seed = 7\n", "seed = 7.5\n", "seed: a seed is a non-negative integer"),
         (
-            "centre_km = 2.0",
-            'centre_km = "two"',
-            "rise.slip_weight.centre_km:",
+            "centre = 2.0",
+            'centre = "two"',
+            "rise.slip_weight.centre:",
         ),
         (
             "dip_fraction = 0.5\n",
