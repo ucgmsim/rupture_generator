@@ -154,11 +154,13 @@ def _histogram(values: np.ndarray, low: float, high: float) -> "rr.BarChart":
 
 def _positions_km(rupture: RupturePoints) -> tuple[np.ndarray, np.ndarray | None]:
     """Each point's cell, ``(points, 4, 3)``, and the hypocentre, in the viewer's frame."""
+    # The circular mean, so ruptures across the antimeridian centre near 180, not 0.
+    lon_rad = np.radians(rupture.lon_deg)
+    lon_0 = np.degrees(np.arctan2(np.sin(lon_rad).mean(), np.cos(lon_rad).mean()))
     frame = pyproj.Transformer.from_crs(
         "EPSG:4326",
         pyproj.CRS.from_proj4(
-            f"+proj=aeqd +lat_0={rupture.lat_deg.mean()} "
-            f"+lon_0={rupture.lon_deg.mean()} +datum=WGS84"
+            f"+proj=aeqd +lat_0={rupture.lat_deg.mean()} +lon_0={lon_0} +datum=WGS84"
         ),
         always_xy=True,
     )

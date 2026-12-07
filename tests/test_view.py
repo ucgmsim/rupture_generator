@@ -257,3 +257,14 @@ def test_an_unreadable_fields_file_exits_with_two(tmp_path, capsys):
     assert main([str(garbage), "--save", str(tmp_path / "y.rrd")]) == 2
     assert capsys.readouterr().err.startswith("rupture-view: ")
     assert not (tmp_path / "y.rrd").exists()
+
+
+def test_a_rupture_across_the_antimeridian_is_drawn_as_it_is_elsewhere(rupture):
+    """Moved across 180, a rupture keeps its shape and stays at the frame's origin."""
+    lon = rupture.lon_deg.astype(np.float64)
+    shift = 180.0 - 0.5 * (lon.min() + lon.max())
+    moved = dataclasses.replace(rupture, lon_deg=(lon + shift + 180.0) % 360.0 - 180.0)
+    assert (moved.lon_deg > 0).any() and (moved.lon_deg < 0).any()
+    corners, _ = _positions_km(dataclasses.replace(rupture, lon_deg=lon))
+    moved_corners, _ = _positions_km(moved)
+    np.testing.assert_allclose(moved_corners, corners, atol=1e-3)
