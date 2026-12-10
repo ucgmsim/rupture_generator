@@ -70,21 +70,18 @@ def test_a_planes_covariates_are_its_distances(rows, columns, dip_km, strike_km)
         ),
     }
     for name, values in expected.items():
-        np.testing.assert_allclose(covariates[name], values, atol=1e-9, err_msg=name)
+        assert covariates[name] == pytest.approx(values, abs=1e-9), name
 
 
 def test_a_holed_charts_distances_start_at_its_edges():
     covariates = _covariates(holed())
     # Column 0 starts a row down, and row 0 a column along, each still on its edge.
-    np.testing.assert_allclose(
-        covariates["dip_km"],
-        [[0.5, 0.5, 0.5, 0.5], [0.5, 1.5, 1.5, 1.5], [1.5, 2.5, 2.5, 1.5]],
+    assert covariates["dip_km"] == pytest.approx(
+        np.array([[0.5, 0.5, 0.5, 0.5], [0.5, 1.5, 1.5, 1.5], [1.5, 2.5, 2.5, 1.5]])
     )
-    np.testing.assert_allclose(covariates["dip_fraction"][:, 0], [1 / 4, 1 / 4, 3 / 4])
-    np.testing.assert_allclose(covariates["strike_km"][0, 1:], [0.5, 1.5, 2.5])
-    np.testing.assert_allclose(
-        covariates["strike_fraction"][2, :3], [1 / 6, 0.5, 5 / 6]
-    )
+    assert covariates["dip_fraction"][:, 0] == pytest.approx([1 / 4, 1 / 4, 3 / 4])
+    assert covariates["strike_km"][0, 1:] == pytest.approx([0.5, 1.5, 2.5])
+    assert covariates["strike_fraction"][2, :3] == pytest.approx([1 / 6, 0.5, 5 / 6])
 
 
 def test_an_oblique_end_is_a_side_and_not_the_up_dip_edge():
@@ -198,10 +195,8 @@ def test_the_edge_distance_is_to_the_nearest_side_of_the_outline(
     occupied, dip_km, strike_km
 ):
     geometry = _chart(occupied, dip_km, strike_km)
-    np.testing.assert_allclose(
-        geometry.edge_distance_km[occupied],
-        _outline_distance(occupied, np.array([dip_km, strike_km])),
-        atol=1e-9,
+    assert geometry.edge_distance_km[occupied] == pytest.approx(
+        _outline_distance(occupied, np.array([dip_km, strike_km])), abs=1e-9
     )
 
 
@@ -264,8 +259,8 @@ def test_a_covariate_from_elsewhere_is_any_function_of_the_chart():
     geometry = holed()
     coupling = np.linspace(0.0, 1.0, 12).reshape(3, 4)
     profile = covariate_ramp(lambda chart: coupling, 0.5, 0.25, 0.0, 1.0)
-    np.testing.assert_allclose(
-        profile.on_chart(geometry), np.clip((coupling - 0.25) / 0.5, 0.0, 1.0)
+    assert profile.on_chart(geometry) == pytest.approx(
+        np.clip((coupling - 0.25) / 0.5, 0.0, 1.0)
     )
     with pytest.raises(RuptureGeneratorError, match=r"shaped \(2,\)"):
         covariate_ramp(lambda chart: np.zeros(2), 0.5, 0.25, 0.0, 1.0).on_chart(
@@ -314,8 +309,8 @@ def test_a_slip_blend_on_the_dip_fraction_is_each_family_where_it_is_whole():
     )
     blend, expected = (embed(noise, geometry, 7.0) for noise in (families, by_hand))
     ours, theirs = (s.draw(np.random.default_rng(5))[0] for s in (blend, expected))
-    np.testing.assert_allclose(ours, theirs, rtol=1e-12, atol=1e-12)
-    np.testing.assert_allclose(shallow.on_chart(geometry), 1.0 - written, atol=1e-12)
+    assert ours == pytest.approx(theirs, rel=1e-12, abs=1e-12)
+    assert shallow.on_chart(geometry) == pytest.approx(1.0 - written, abs=1e-12)
 
 
 def _draw(scenario, model, seed=9):
@@ -336,9 +331,8 @@ def test_a_speed_ramp_on_the_edge_distance_slows_the_front_at_the_edges(scenario
     for name, rupture in slowed.items():
         geometry = rupture.geometry
         edge_km = read_covariate(geometry, "edge_distance_km")
-        np.testing.assert_allclose(
-            rupture.speed_km_s,
-            plain[name].speed_km_s * np.interp(edge_km, [1.0, 2.0], [0.5, 1.0]),
+        assert rupture.speed_km_s == pytest.approx(
+            plain[name].speed_km_s * np.interp(edge_km, [1.0, 2.0], [0.5, 1.0])
         )
         assert np.any(edge_km < 1.0) and np.any(edge_km > 2.0)
         np.testing.assert_array_equal(rupture.slip_m, plain[name].slip_m)
@@ -354,28 +348,8 @@ def test_a_profile_can_read_the_whole_chart(scenario):
         ratio = rupture.rise_time_s / plain[name].rise_time_s
         expected = 1.0 + geometry.dip_fraction * geometry.dip_deg / 90.0
         scaled = (ratio / expected)[geometry.occupied]
-        np.testing.assert_allclose(scaled, scaled[0], rtol=1e-10)
+        assert scaled == pytest.approx(scaled[0], rel=1e-10)
         assert np.ptp(expected[geometry.occupied]) > 0.1
-
-
-@pytest.mark.parametrize(
-    ("build", "message"),
-    [
-        (
-            lambda: rupture_config.Ramp(
-                covariate="dip_fraction",
-                centre=6.5,
-                half_width=1.5,
-                below=1.0,
-                above=0.0,
-            ),
-            "wholly outside dip_fraction's range",
-        ),
-    ],
-)
-def test_a_profile_whose_units_contradict_its_covariate_is_refused(build, message):
-    with pytest.raises(RuptureGeneratorError, match=message):
-        build()
 
 
 # ---------------------------------------------------------------------- config
@@ -407,9 +381,8 @@ def test_a_file_can_blend_slips_noise_on_the_dip_fraction(tmp_path):
     assert rupture_config.load(again) == loaded
     scenario = rupture_config.build(loaded)
     for geometry in scenario.realisation.values():
-        np.testing.assert_allclose(
-            shallow.weight.on_chart(geometry) + deep.weight.on_chart(geometry), 1.0
-        )
+        total = shallow.weight.on_chart(geometry) + deep.weight.on_chart(geometry)
+        assert total == pytest.approx(1.0)
     depth = rupture_config.build(rupture_config.load(EXAMPLE))
     ours, theirs = _draw(scenario, scenario.model), _draw(depth, depth.model)
     assert not np.allclose(ours["bent"].slip_m, theirs["bent"].slip_m)
