@@ -18,10 +18,10 @@ from rupture_generator import (
     Realisation,
     RuptureGeneratorError,
     ShearFractionSpeed,
+    covariate_profile,
+    covariate_ramp,
     geometry_from_geojson,
-    interpolated_field,
     layered_field,
-    ramp_field,
 )
 from rupture_generator.geometry import NSHM_ALIASES
 from rupture_generator.geometry.crs import (
@@ -374,23 +374,21 @@ def test_a_fault_system_is_a_collection_of_sections(document):
             lambda: layered_field(Layers(np.array([1.0])), [0.0], name="vs"),
             "positive, finite",
         ),
-        (lambda: interpolated_field(np.array([0.0, 1.0]), np.array([1.0])), "1 values"),
+        (lambda: covariate_profile("depth_km", [0.0, 1.0], [1.0]), "1 values"),
         (
-            lambda: interpolated_field(np.array([0.0, 1.0]), np.array([1.0, np.nan])),
+            lambda: covariate_profile("depth_km", [0.0, 1.0], [1.0, np.nan]),
             "not finite",
         ),
-        (lambda: ramp_field(2.0, 0.0, 1.0, 2.0), "is a step"),
+        (lambda: covariate_ramp("depth_km", 2.0, 0.0, 1.0, 2.0), "is a step"),
         (lambda: Layers(np.array([1.0, np.nan, 10.0])), "not all finite"),
         (lambda: Layers(np.array([np.nan])), "not all finite"),
         (lambda: Layers(np.array([1.0, np.inf])), "not all finite"),
         (
-            lambda: interpolated_field(
-                np.array([1.0, np.nan, 10.0]), np.array([1.0, 2.0, 3.0])
-            ),
+            lambda: covariate_profile("depth_km", [1.0, np.nan, 10.0], [1.0, 2.0, 3.0]),
             "not all finite",
         ),
-        (lambda: ramp_field(5.0, np.inf, 1.0, 2.0), "not all finite"),
-        (lambda: ramp_field(np.nan, 1.0, 1.0, 2.0), "not all finite"),
+        (lambda: covariate_ramp("depth_km", 5.0, np.inf, 1.0, 2.0), "not all finite"),
+        (lambda: covariate_ramp("depth_km", np.nan, 1.0, 1.0, 2.0), "not all finite"),
     ],
 )
 def test_a_medium_or_profile_that_is_no_model_is_refused(build, message):

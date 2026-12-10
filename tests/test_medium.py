@@ -13,6 +13,9 @@ from rupture_generator import (
     generate,
     layered_medium,
 )
+from rupture_generator.rupture.covariates import read_profile
+
+from .conftest import tilted
 
 
 def test_a_uniform_crossing_is_length_over_speed():
@@ -74,9 +77,9 @@ def test_a_medium_that_is_not_rock_is_refused(scenario):
 
 def test_profiles_default_to_unmodified():
     rise = CorrelatedRise()
-    positions = np.zeros((3, 3))
+    geometry, _ = tilted(30.0, 40.0)
     for profile in (rise.factor, rise.slip_weight, ShearFractionSpeed().factor):
-        np.testing.assert_array_equal(profile(positions), 1.0)
+        np.testing.assert_array_equal(read_profile(profile, geometry), 1.0)
 
 
 def test_a_crossing_through_no_rock_is_refused():

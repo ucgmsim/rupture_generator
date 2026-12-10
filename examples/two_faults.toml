@@ -36,15 +36,15 @@ bottom_taper = 0.02
 # Shallow rise time follows slip's rank order, fading out between 1 and 3 km.
 [rise.slip_weight]
 type = "ramp"
-centre_km = 2.0
-half_width_km = 1.0
-shallow = 0.0
-deep = 1.0
+centre = 2.0
+half_width = 1.0
+below = 0.0
+above = 1.0
 
 # A slower front in the top few kilometres.
 [speed.factor]
 type = "profile"
-depth_km = [5.0, 8.0]
+at = [5.0, 8.0]
 values = [0.6, 1.0]
 
 [pulse]

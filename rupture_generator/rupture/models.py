@@ -36,10 +36,14 @@ import scipy as sp
 
 from rupture_generator.errors import RuptureGeneratorError
 from rupture_generator.geometry import CellArray, CellMask, Geometry
+from rupture_generator.rupture.covariates import (
+    DEPTH_KM,
+    ProfileField,
+    covariate_ramp,
+    read_profile,
+)
 from rupture_generator.rupture.medium import (
-    SpatialField,
     constant_field,
-    ramp_field,
     rigidity_pa,
 )
 from rupture_generator.rupture.source import (
@@ -371,14 +375,14 @@ def check_cells(
     return values
 
 
-def read_at_centres(
+def read_on_chart(
     geometry: Geometry,
     name: str,
-    field: SpatialField,
+    field: ProfileField,
     accept: Callable[[CellArray], np.ndarray],
     wanted: str,
 ) -> CellArray:
-    """Read a spatial field at a chart's cell centres, and check it.
+    """Read a field or profile on a chart's cells, and check it.
 
     Parameters
     ----------
@@ -386,8 +390,9 @@ def read_at_centres(
         The chart.
     name : str
         What to call the field in an error.
-    field : SpatialField
-        The field, a function of position.
+    field : ProfileField
+        The field, read as
+        :func:`~rupture_generator.rupture.covariates.read_profile` reads it.
     accept : callable
         Whether each value is acceptable, cell by cell.
     wanted : str
@@ -396,14 +401,14 @@ def read_at_centres(
     Returns
     -------
     CellArray
-        The field at the cell centres.
+        The field on the chart's cells.
 
     Raises
     ------
     RuptureGeneratorError
         If the field gives the wrong shape, or a value ``accept`` refuses.
     """
-    return check_cells(geometry, name, field(geometry.centres), accept, wanted)
+    return check_cells(geometry, name, read_profile(field, geometry), accept, wanted)
 
 
 def unit_interval(values: CellArray) -> np.ndarray:
@@ -575,13 +580,15 @@ class NoiseFamily:
         genslip applies them by default.
     hurst : float
         The Hurst exponent.
-    weight : SpatialField
-        How much of the field this family is at each position, in ``[0, 1]``.
+    weight : ProfileField
+        How much of the field this family is at each position or cell, in ``[0, 1]``:
+        a function of position, or a profile of a covariate such as
+        :func:`~rupture_generator.rupture.covariates.covariate_ramp` builds.
     """
 
     relation: CorrelationRelation = GENSLIP_MAI_BEROZA
     hurst: float = HURST
-    weight: SpatialField = UNMODIFIED
+    weight: ProfileField = UNMODIFIED
 
 
 type Noise = tuple[NoiseFamily, ...]
@@ -591,8 +598,10 @@ STATIONARY: Noise = (NoiseFamily(),)
 """genslip's Mai & Beroza (2002) lengths and the default Hurst exponent everywhere."""
 
 GP_HYBRID: Noise = (
-    NoiseFamily(GENSLIP_SUZUKI_2022, weight=ramp_field(6.5, 1.5, 1.0, 0.0)),
-    NoiseFamily(weight=ramp_field(6.5, 1.5, 0.0, 1.0)),
+    NoiseFamily(
+        GENSLIP_SUZUKI_2022, weight=covariate_ramp(DEPTH_KM, 6.5, 1.5, 1.0, 0.0)
+    ),
+    NoiseFamily(weight=covariate_ramp(DEPTH_KM, 6.5, 1.5, 0.0, 1.0)),
 )
 """Graves & Pitarka's hybrid, as genslip v5.6.3 configures it by default.
 
@@ -644,7 +653,7 @@ def embed(
             for family in noise
         ],
         [
-            read_at_centres(
+            read_on_chart(
                 geometry, "a noise weight", family.weight, np.isfinite, "finite values"
             )
             for family in noise
@@ -801,8 +810,8 @@ class CorrelatedRise:
     ``risetime_coef*1.0e-09*exp(log(mom)/3.0)``, which gave every rupture of one
     magnitude the same mean rise time.
 
-    The pattern is a power of a field correlated with slip's latent, times a depth
-    profile.
+    The pattern is a power of a field correlated with slip's latent, times a profile,
+    of depth or another covariate.
 
     Attributes
     ----------
@@ -825,9 +834,9 @@ class CorrelatedRise:
     maximum : float
         The longest rise time in mean rise times, for a ``doubly_truncated_normal``
         alone. Infinite otherwise.
-    factor : SpatialField
+    factor : ProfileField
         The relative rise time.
-    slip_weight : SpatialField
+    slip_weight : ProfileField
         How much of rise time's correlation with slip is ``correlation`` (1) and how
         much is exact (0). At 0 the rise-time latent is slip's own, and rise time then
         follows slip's rank order. This is the shallow treatment of Graves & Pitarka.
@@ -840,8 +849,8 @@ class CorrelatedRise:
     family: MarginalFamily = "gamma"
     coefficient_of_variation: float = 0.75
     maximum: float = np.inf
-    factor: SpatialField = UNMODIFIED
-    slip_weight: SpatialField = UNMODIFIED
+    factor: ProfileField = UNMODIFIED
+    slip_weight: ProfileField = UNMODIFIED
 
     def __post_init__(self) -> None:
         """Refuse a rise time the power law can't produce."""
@@ -897,10 +906,10 @@ class CorrelatedRise:
             If a profile reads out of range on this chart.
         """
         geometry = context.geometry
-        factor = read_at_centres(
+        factor = read_on_chart(
             geometry, "the rise-time factor", self.factor, positive, "positive values"
         )
-        slip_weight = read_at_centres(
+        slip_weight = read_on_chart(
             geometry,
             "the rise-time slip weight",
             self.slip_weight,
@@ -981,22 +990,22 @@ class ShearFractionSpeed:
     """A front at a fraction of the shear speed, held off the forbidden zone.
 
     The front moves at ``velocity_fraction / alpha_T`` of the shear speed, held to the
-    sub-Rayleigh or supershear branch, times a depth profile. A fraction in the
-    forbidden zone, between the Rayleigh fraction and 1, moves up by the zone's
-    width onto the supershear branch.
+    sub-Rayleigh or supershear branch, times a profile, of depth or another
+    covariate. A fraction in the forbidden zone, between the Rayleigh fraction and 1,
+    moves up by the zone's width onto the supershear branch.
 
     Attributes
     ----------
     velocity_fraction : float
         The rupture speed as a fraction of the shear speed, before the geometric
         correction.
-    factor : SpatialField
+    factor : ProfileField
         The factor on the front's speed, for a slower front near the ground surface or
         at depth.
     """
 
     velocity_fraction: float = 0.8
-    factor: SpatialField = UNMODIFIED
+    factor: ProfileField = UNMODIFIED
 
     def __post_init__(self) -> None:
         """Refuse a speed outside the allowed band."""
@@ -1030,7 +1039,7 @@ class ShearFractionSpeed:
         RuptureGeneratorError
             If the speed factor reads out of range on this chart.
         """
-        factor = read_at_centres(
+        factor = read_on_chart(
             context.geometry,
             "the rupture speed factor",
             self.factor,
@@ -1148,13 +1157,13 @@ class PulseSettings:
     ----------
     dt_s : float
         The slip-rate sample interval, in seconds.
-    beta : SpatialField, optional
+    beta : ProfileField, optional
         The Liu-Archuleta-Hartzell rising fraction, in ``(0, 0.5]``. Without it, every
         pulse is a single-sample impulse.
     """
 
     dt_s: float = 0.005
-    beta: SpatialField | None = None
+    beta: ProfileField | None = None
 
     def __post_init__(self) -> None:
         """Refuse a sample interval that samples nothing."""

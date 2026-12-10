@@ -1,0 +1,424 @@
+"""Profiles of covariates other than depth: the covariates, the profiles, the config."""
+
+import dataclasses
+
+import numpy as np
+import pytest
+from hypothesis import given, settings
+from hypothesis import strategies as st
+from hypothesis.extra import numpy as hnp
+
+from rupture_generator import (
+    COVARIATES,
+    SUZUKI_2022,
+    CorrelatedRise,
+    Geometry,
+    NoiseFamily,
+    RuptureGeneratorError,
+    RuptureModel,
+    ShearFractionSpeed,
+    chart_field,
+    covariate_profile,
+    covariate_ramp,
+    embed,
+    generate,
+    read_covariate,
+)
+from rupture_generator import config as rupture_config
+
+from .conftest import EXAMPLE, holed, tilted
+
+EXAMPLES = EXAMPLE.parent
+
+
+def _chart(occupied, dip_km=1.0, strike_km=1.0):
+    """A flat chart dipping 30 degrees, with cells this long down dip and along strike
+    and this occupied mask."""
+    rows, columns = occupied.shape
+    i, j = np.mgrid[0 : rows + 1, 0 : columns + 1].astype(float)
+    down = np.array([0.0, -np.cos(np.radians(30.0)), np.sin(np.radians(30.0))])
+    along = np.array([1.0, 0.0, 0.0])
+    nodes = (i * dip_km)[..., None] * down + (j * strike_km)[..., None] * along
+    return Geometry(nodes, occupied, (columns,))
+
+
+def _covariates(geometry):
+    return {name: read_covariate(geometry, name) for name in COVARIATES}
+
+
+CELL_KM = st.sampled_from([0.5, 1.0, 2.0])
+"""Cell lengths down dip and along strike, which differ in most charts drawn."""
+
+
+# ------------------------------------------------------------------ covariates
+
+
+@settings(max_examples=40, deadline=None)
+@given(st.integers(1, 7), st.integers(1, 9), CELL_KM, CELL_KM)
+def test_a_planes_covariates_are_its_distances(rows, columns, dip_km, strike_km):
+    geometry = _chart(np.ones((rows, columns), bool), dip_km, strike_km)
+    i, j = np.mgrid[0:rows, 0:columns] + 0.5
+    covariates = _covariates(geometry)
+    expected = {
+        "depth_km": i * dip_km * 0.5,
+        "dip_km": i * dip_km,
+        "dip_fraction": i / rows,
+        "strike_km": j * strike_km,
+        "strike_fraction": j / columns,
+        "edge_distance_km": np.minimum.reduce(
+            [i * dip_km, (rows - i) * dip_km, j * strike_km, (columns - j) * strike_km]
+        ),
+    }
+    for name, values in expected.items():
+        assert covariates[name] == pytest.approx(values, abs=1e-9), name
+
+
+def test_a_holed_charts_distances_start_at_its_edges():
+    covariates = _covariates(holed())
+    # Column 0 starts a row down, and row 0 a column along, each still on its edge.
+    assert covariates["dip_km"] == pytest.approx(
+        np.array([[0.5, 0.5, 0.5, 0.5], [0.5, 1.5, 1.5, 1.5], [1.5, 2.5, 2.5, 1.5]])
+    )
+    assert covariates["dip_fraction"][:, 0] == pytest.approx([1 / 4, 1 / 4, 3 / 4])
+    assert covariates["strike_km"][0, 1:] == pytest.approx([0.5, 1.5, 2.5])
+    assert covariates["strike_fraction"][2, :3] == pytest.approx([1 / 6, 0.5, 5 / 6])
+
+
+def test_an_oblique_end_is_a_side_and_not_the_up_dip_edge():
+    """A fault whose top runs level for 80 km and then steps down two rows a column,
+    as an interface's oblique end does: the end's columns start deep, far down dip."""
+    columns = np.arange(120)
+    top = np.maximum(0, 2 * (columns - 80))
+    occupied = np.arange(100)[:, None] >= top[None, :]
+    geometry = _chart(occupied)
+    dip_km = geometry.dip_km
+    assert np.all(dip_km[0, :60] == 0.5)
+    # A column on the end starts as far down dip as its distance to the level top.
+    for column in range(100, 120):
+        first = top[column]
+        assert dip_km[first, column] > 0.5 * first
+    for column in columns:
+        on = occupied[:, column]
+        assert np.all(np.diff(dip_km[on, column]) > 0.0)
+        assert np.all(np.diff(geometry.dip_fraction[on, column]) > 0.0)
+
+
+def _apex(spacing_km):
+    """A fault 200 km long whose top rises to a point at its middle, along two flanks
+    at 50 degrees to strike, and lies level 60 km down beyond them.
+
+    The flanks step 5 km at a time, so every spacing that divides 5 km draws the same
+    outline, to within a cell along strike.
+    """
+    columns = round(200.0 / spacing_km)
+    x_km = (np.arange(columns) + 0.5) * spacing_km
+    rise_km = np.abs(x_km - 100.0) * np.tan(np.radians(50.0))
+    top_km = np.minimum(5.0 * np.ceil(rise_km / 5.0), 60.0)
+    depth_km = (np.arange(round(120.0 / spacing_km)) + 0.5) * spacing_km
+    return _chart(depth_km[:, None] > top_km[None, :], spacing_km, spacing_km), x_km
+
+
+def test_a_ridges_flanks_are_sides_whatever_the_spacing():
+    readings = {}
+    for spacing_km in (5.0, 2.5, 1.0):
+        geometry, x_km = _apex(spacing_km)
+        top = geometry._edge_sides(0, reverse=False)[::2, 1::2].any(axis=0)
+        # Within 30 km of the apex, every window lies on the flanks, which run
+        # steeper than an edge may, though they rise and fall by the same amount.
+        assert not top[np.abs(x_km - 100.0) < 30.0].any()
+        assert top[np.abs(x_km - 100.0) > 75.0].all()
+        readings[spacing_km] = geometry.dip_km[
+            round(70.0 / spacing_km), round(75.0 / spacing_km)
+        ]
+    # The cell read and the edge it measures to each lie within a cell of where they
+    # lie at 1 km, so the distance does to within two cells.
+    for spacing_km, dip_km in readings.items():
+        assert abs(dip_km - readings[1.0]) <= 2.0 * spacing_km
+
+
+def test_an_outline_with_no_edge_along_strike_warns():
+    """A band that steps down two rows a column, steeper than an edge may run
+    everywhere, so no column's top qualifies as the up-dip edge."""
+    columns = 40
+    occupied = np.zeros((2 * columns + 3, columns), dtype=bool)
+    for column in range(columns):
+        occupied[2 * column : 2 * column + 3, column] = True
+    geometry = _chart(occupied)
+    with pytest.warns(UserWarning, match="up-dip edge"):
+        dip_km = geometry.dip_km
+    # Every column's top is taken to be on the edge.
+    assert dip_km[2 * np.arange(columns), np.arange(columns)] == pytest.approx(0.5)
+
+
+def test_the_charts_covariates_are_read_only():
+    geometry = holed()
+    for name in COVARIATES:
+        if name != "depth_km":
+            with pytest.raises(ValueError, match="read-only"):
+                read_covariate(geometry, name)[0, 1] = 0.0
+
+
+def _segment_distance(points, start, end):
+    step = end - start
+    t = np.clip(((points - start) @ step) / (step @ step), 0.0, 1.0)
+    return np.linalg.norm(points - (start + t[:, None] * step), axis=-1)
+
+
+def _outline_distance(occupied, cell):
+    """Distance from each fault cell's centre to the outline, side by side."""
+    n_i, n_j = occupied.shape
+    padded = np.pad(occupied, 1)
+    sides = [
+        (np.array([a, j]), np.array([a, j + 1.0]))
+        for a in range(n_i + 1)
+        for j in range(n_j)
+        if padded[a, j + 1] != padded[a + 1, j + 1]
+    ] + [
+        (np.array([i, b]), np.array([i + 1.0, b]))
+        for i in range(n_i)
+        for b in range(n_j + 1)
+        if padded[i + 1, b] != padded[i + 1, b + 1]
+    ]
+    i, j = np.nonzero(occupied)
+    centres = np.stack([i + 0.5, j + 0.5], axis=-1) * cell
+    return np.min(
+        [_segment_distance(centres, a * cell, b * cell) for a, b in sides], axis=0
+    )
+
+
+MASKS = hnp.arrays(bool, st.tuples(st.integers(1, 6), st.integers(1, 6))).filter(np.any)
+
+
+@settings(max_examples=60, deadline=None)
+@given(MASKS, CELL_KM, CELL_KM)
+def test_the_edge_distance_is_to_the_nearest_side_of_the_outline(
+    occupied, dip_km, strike_km
+):
+    geometry = _chart(occupied, dip_km, strike_km)
+    assert geometry.edge_distance_km[occupied] == pytest.approx(
+        _outline_distance(occupied, np.array([dip_km, strike_km])), abs=1e-9
+    )
+
+
+@settings(max_examples=60, deadline=None)
+@given(MASKS, CELL_KM, CELL_KM)
+def test_a_cell_off_the_fault_reads_a_nearest_fault_cell(occupied, dip_km, strike_km):
+    geometry = _chart(occupied, dip_km, strike_km)
+    edge_km = geometry.edge_distance_km
+    i, j = np.nonzero(occupied)
+    for cell in zip(*np.nonzero(~occupied), strict=True):
+        apart_km = np.hypot((i - cell[0]) * dip_km, (j - cell[1]) * strike_km)
+        nearest = apart_km <= apart_km.min() + 1e-9
+        assert np.any(np.isclose(edge_km[cell], edge_km[i[nearest], j[nearest]]))
+
+
+@pytest.fixture(scope="module", params=[5.0, 2.0])
+def hikurangi(request) -> Geometry:
+    loaded = rupture_config.load(EXAMPLES / "hikurangi.toml")
+    geometry = dataclasses.replace(loaded.geometry, spacing_km=request.param)
+    scenario = rupture_config.build(dataclasses.replace(loaded, geometry=geometry))
+    return scenario.realisation["Hikurangi"]
+
+
+def test_a_curved_interfaces_covariates_follow_its_outline(hikurangi):
+    occupied = hikurangi.occupied
+    assert not occupied.all()
+    covariates = _covariates(hikurangi)
+    for name, values in covariates.items():
+        assert values.shape == hikurangi.cells, name
+        assert np.all(np.isfinite(values)), name
+    for name in ("dip_fraction", "strike_fraction"):
+        assert np.all((covariates[name] > 0.0) & (covariates[name] < 1.0)), name
+    # Down every column of fault the distance and fraction grow.
+    for column in np.flatnonzero(occupied.sum(axis=0) > 1):
+        on = occupied[:, column]
+        assert np.all(np.diff(covariates["dip_km"][on, column]) > 0.0)
+        assert np.all(np.diff(covariates["dip_fraction"][on, column]) > 0.0)
+    # The interface's southern end is oblique, and its columns start deep: they start
+    # far down dip, not on the up-dip edge.
+    columns = np.flatnonzero(occupied.any(axis=0))
+    first = np.argmax(occupied, axis=0)[columns]
+    deep = hikurangi.centres[first, columns, 2] > 20.0
+    assert deep.sum() > 5
+    assert np.all(covariates["dip_km"][first[deep], columns[deep]] > 40.0)
+    shallow = hikurangi.centres[first, columns, 2] < 15.0
+    on_edge = (
+        covariates["dip_km"][first[shallow], columns[shallow]]
+        == 0.5 * (hikurangi.spacing_km[1])
+    )
+    assert on_edge.mean() > 0.95
+    # The up-dip edge is part of the outline, so no cell is farther from the outline
+    # than from that edge.
+    assert np.all(
+        covariates["edge_distance_km"][occupied]
+        <= covariates["dip_km"][occupied] + 1e-9
+    )
+
+
+def test_a_covariate_from_elsewhere_is_any_function_of_the_chart():
+    geometry = holed()
+    coupling = np.linspace(0.0, 1.0, 12).reshape(3, 4)
+    profile = covariate_ramp(lambda chart: coupling, 0.5, 0.25, 0.0, 1.0)
+    assert profile.on_chart(geometry) == pytest.approx(
+        np.clip((coupling - 0.25) / 0.5, 0.0, 1.0)
+    )
+    with pytest.raises(RuptureGeneratorError, match=r"shaped \(2,\)"):
+        covariate_ramp(lambda chart: np.zeros(2), 0.5, 0.25, 0.0, 1.0).on_chart(
+            geometry
+        )
+    with pytest.raises(RuptureGeneratorError, match="not finite"):
+        read_covariate(geometry, lambda chart: np.full((3, 4), np.nan))
+
+
+def test_a_profile_wholly_outside_its_covariates_range_is_refused():
+    with pytest.raises(
+        RuptureGeneratorError, match="wholly outside dip_fraction's range"
+    ):
+        rupture_config.Ramp(
+            covariate="dip_fraction", centre=6.5, half_width=1.5, below=1.0, above=0.0
+        )
+
+
+# -------------------------------------------------------------------- profiles
+
+
+def test_a_depth_profile_is_linear_between_its_points_and_flat_beyond():
+    geometry, _ = tilted(30.0, 40.0, cells=(6, 5))
+    depth_km = geometry.centres[..., 2]
+    assert depth_km.min() < 1.0 and depth_km.max() > 3.0
+    ramp = covariate_ramp("depth_km", 2.0, 1.0, 0.5, 0.1)
+    expected = 0.5 - 0.4 * np.clip((depth_km - 1.0) / 2.0, 0.0, 1.0)
+    assert ramp.on_chart(geometry) == pytest.approx(expected)
+    # A V from 2 down to 1 at 2 km and back up to 2 at 3 km: 1 + |d - 2| within.
+    profile = covariate_profile("depth_km", [1.0, 2.0, 3.0], [2.0, 1.0, 2.0])
+    expected = 1.0 + np.minimum(np.abs(depth_km - 2.0), 1.0)
+    assert profile.on_chart(geometry) == pytest.approx(expected)
+
+
+def test_a_slip_blend_on_the_dip_fraction_is_each_family_where_it_is_whole():
+    geometry, _ = tilted(0.0, 30.0, cells=(20, 40))
+    shallow = covariate_ramp("dip_fraction", 0.5, 0.1, 1.0, 0.0)
+    deep = covariate_ramp("dip_fraction", 0.5, 0.1, 0.0, 1.0)
+    # The same weights, written out from the fraction a plane's rows have.
+    fraction = np.repeat(((np.arange(20) + 0.5) / 20)[:, None], 40, axis=1)
+    written = np.clip((fraction - 0.4) / 0.2, 0.0, 1.0)
+    families = (NoiseFamily(SUZUKI_2022, weight=shallow), NoiseFamily(weight=deep))
+    by_hand = (
+        NoiseFamily(SUZUKI_2022, weight=chart_field(lambda chart: 1.0 - written)),
+        NoiseFamily(weight=chart_field(lambda chart: written)),
+    )
+    blend, expected = (embed(noise, geometry, 7.0) for noise in (families, by_hand))
+    ours, theirs = (s.draw(np.random.default_rng(5))[0] for s in (blend, expected))
+    assert ours == pytest.approx(theirs, rel=1e-12, abs=1e-12)
+    assert shallow.on_chart(geometry) == pytest.approx(1.0 - written, abs=1e-12)
+
+
+def _draw(scenario, model, seed=9):
+    return generate(
+        scenario.realisation,
+        scenario.medium,
+        scenario.sources,
+        model,
+        seed=seed,
+        jump_propagation_model=scenario.jump_model,
+    )
+
+
+def test_a_speed_ramp_on_the_edge_distance_slows_the_front_at_the_edges(scenario):
+    slow = covariate_ramp("edge_distance_km", 1.5, 0.5, 0.5, 1.0)
+    plain = _draw(scenario, RuptureModel())
+    slowed = _draw(scenario, RuptureModel(speed=ShearFractionSpeed(factor=slow)))
+    for name, rupture in slowed.items():
+        geometry = rupture.geometry
+        edge_km = read_covariate(geometry, "edge_distance_km")
+        assert rupture.speed_km_s == pytest.approx(
+            plain[name].speed_km_s * np.interp(edge_km, [1.0, 2.0], [0.5, 1.0])
+        )
+        assert np.any(edge_km < 1.0) and np.any(edge_km > 2.0)
+        np.testing.assert_array_equal(rupture.slip_m, plain[name].slip_m)
+
+
+def test_a_profile_can_read_the_whole_chart(scenario):
+    deeper = chart_field(lambda chart: 1.0 + chart.dip_fraction * chart.dip_deg / 90.0)
+    plain = _draw(scenario, RuptureModel())
+    drawn = _draw(scenario, RuptureModel(rise=CorrelatedRise(factor=deeper)))
+    for name, rupture in drawn.items():
+        geometry = rupture.geometry
+        # Rise time is the same pattern times the factor, scaled to the same mean.
+        ratio = rupture.rise_time_s / plain[name].rise_time_s
+        expected = 1.0 + geometry.dip_fraction * geometry.dip_deg / 90.0
+        scaled = (ratio / expected)[geometry.occupied]
+        assert scaled == pytest.approx(scaled[0], rel=1e-10)
+        assert np.ptp(expected[geometry.occupied]) > 0.1
+
+
+# ---------------------------------------------------------------------- config
+
+BASE = EXAMPLE.read_text().replace(
+    "two_faults.geojson", str(EXAMPLE.with_name("two_faults.geojson"))
+)
+
+BLEND = """
+[[slip.noise]]
+relation = { strike_offset = 1.67, dip_exponent = 0.5, dip_offset = 1.69, dip_saturation = 6.3 }
+weight = { type = "ramp", covariate = "dip_fraction", centre = 0.3, half_width = 0.1, below = 1.0, above = 0.0 }
+
+[[slip.noise]]
+weight = { type = "ramp", covariate = "dip_fraction", centre = 0.3, half_width = 0.1, below = 0.0, above = 1.0 }
+"""
+
+
+def test_a_file_can_blend_slips_noise_on_the_dip_fraction(tmp_path):
+    path = tmp_path / "blend.toml"
+    path.write_text(BASE + BLEND)
+    loaded = rupture_config.load(path)
+    shallow, deep = loaded.slip.noise
+    assert shallow.weight == rupture_config.Ramp(
+        covariate="dip_fraction", centre=0.3, half_width=0.1, below=1.0, above=0.0
+    )
+    again = tmp_path / "again.toml"
+    again.write_text(rupture_config.dump(loaded))
+    assert rupture_config.load(again) == loaded
+    scenario = rupture_config.build(loaded)
+    for geometry in scenario.realisation.values():
+        total = shallow.weight.on_chart(geometry) + deep.weight.on_chart(geometry)
+        assert total == pytest.approx(1.0)
+    depth = rupture_config.build(rupture_config.load(EXAMPLE))
+    ours, theirs = _draw(scenario, scenario.model), _draw(depth, depth.model)
+    assert not np.allclose(ours["bent"].slip_m, theirs["bent"].slip_m)
+
+
+@pytest.mark.parametrize(
+    ("beta", "message"),
+    [
+        (
+            'covariate = "depth", centre = 2.0, half_width = 1.0, below = 0.5, above = 0.1',
+            (
+                "pulse.beta: 'depth' is not a covariate; the covariates are depth_km, "
+                "dip_km, dip_fraction, strike_km, strike_fraction, edge_distance_km"
+            ),
+        ),
+        (
+            "half_width = 1.0, below = 0.5, above = 0.1",
+            "pulse.beta.centre: is missing",
+        ),
+        (
+            (
+                'covariate = "dip_fraction", centre = 6.5, half_width = 1.5, '
+                "below = 0.5, above = 0.1"
+            ),
+            (
+                "pulse.beta: a profile from 5 to 8 lies wholly outside dip_fraction's "
+                "range, 0 to 1, so it is one value over the whole fault"
+            ),
+        ),
+    ],
+)
+def test_a_bad_ramp_gives_exactly_this_message(tmp_path, beta, message):
+    constant = 'beta = { type = "constant", value = 0.2 }'
+    assert constant in BASE
+    path = tmp_path / "bad.toml"
+    path.write_text(BASE.replace(constant, f'beta = {{ type = "ramp", {beta} }}'))
+    with pytest.raises(RuptureGeneratorError) as raised:
+        rupture_config.load(path)
+    assert str(raised.value) == message
