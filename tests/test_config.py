@@ -6,9 +6,10 @@ import pytest
 
 from rupture_generator import RuptureGeneratorError
 from rupture_generator import config as rupture_config
+from rupture_generator.rupture.covariates import read_profile
 from rupture_generator.rupture.source import MAI_BEROZA
 
-from .conftest import EXAMPLE
+from .conftest import EXAMPLE, tilted
 
 BASE = EXAMPLE.read_text()
 
@@ -50,10 +51,11 @@ def test_defaults_are_the_librarys():
         assert [(dataclasses.astuple(f.relation), f.hurst) for f in ours] == [
             (dataclasses.astuple(f.relation), f.hurst) for f in theirs
         ]
-    positions = np.zeros((2, 3))
+    geometry, _ = tilted(30.0, 40.0)
     for profile in (rupture_config.Rise().factor, rupture_config.Speed().factor):
         np.testing.assert_array_equal(
-            profile(positions), CorrelatedRise().factor(positions)
+            read_profile(profile, geometry),
+            read_profile(CorrelatedRise().factor, geometry),
         )
 
 

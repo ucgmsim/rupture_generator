@@ -278,7 +278,6 @@ def test_a_profile_wholly_outside_its_covariates_range_is_refused():
 
 def test_a_depth_profile_of_the_covariate_is_the_depth_field():
     geometry, _ = tilted(30.0, 40.0, cells=(6, 5))
-    positions = np.random.default_rng(1).uniform(-5.0, 30.0, (4, 7, 3))
     for ours, theirs in (
         (
             covariate_ramp("depth_km", 2.0, 1.0, 0.5, 0.13),
@@ -290,7 +289,6 @@ def test_a_depth_profile_of_the_covariate_is_the_depth_field():
         ),
     ):
         np.testing.assert_array_equal(ours.on_chart(geometry), theirs(geometry.centres))
-        np.testing.assert_array_equal(ours(positions), theirs(positions))
 
 
 def test_a_slip_blend_on_the_dip_fraction_is_each_family_where_it_is_whole():

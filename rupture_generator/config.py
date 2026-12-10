@@ -56,6 +56,7 @@ from rupture_generator.geometry import (
 from rupture_generator.rupture.covariates import (
     DEPTH_KM,
     CovariateField,
+    ProfileField,
     covariate_profile,
     covariate_ramp,
     read_profile,
@@ -64,7 +65,6 @@ from rupture_generator.rupture.generator import check_seed, moment_rng
 from rupture_generator.rupture.medium import (
     Layers,
     Medium,
-    SpatialField,
     constant_field,
     layered_medium,
 )
@@ -142,27 +142,17 @@ class _Profile:
     """A profile the file describes.
 
     It is a :class:`~rupture_generator.rupture.covariates.ChartField`, which a model
-    reads on its chart, and a :data:`SpatialField` too where it reads depth. A table
-    builds its profile once, when it is made, so a profile that is no profile is
-    refused as the file loads.
+    reads on its chart. A table builds its profile once, when it is made, so an
+    invalid profile is refused as the file loads.
     """
 
-    def _build(self) -> SpatialField:
+    def _build(self) -> ProfileField:
         raise NotImplementedError
 
     @functools.cached_property
-    def _built(self) -> SpatialField:
+    def field(self) -> ProfileField:
+        """ProfileField: The profile the table describes."""
         return self._build()
-
-    def field(self) -> SpatialField:
-        """The profile the table describes.
-
-        Returns
-        -------
-        SpatialField
-            The profile, which a :class:`CovariateField` is too.
-        """
-        return self._built
 
     def on_chart(self, geometry: Geometry) -> CellArray:
         """Read the profile on a chart's cells.
@@ -177,27 +167,7 @@ class _Profile:
         CellArray
             The profile on each cell.
         """
-        return read_profile(self.field(), geometry)
-
-    def __call__(self, positions: np.ndarray) -> np.ndarray:
-        """Read a depth profile at positions, as a :data:`SpatialField` does.
-
-        Parameters
-        ----------
-        positions : numpy.ndarray
-            Positions ``(..., 3)``, depth last in kilometres.
-
-        Returns
-        -------
-        numpy.ndarray
-            The profile at each position ``(...)``.
-
-        Raises
-        ------
-        RuptureGeneratorError
-            For a profile of a covariate other than depth.
-        """
-        return self.field()(positions)
+        return read_profile(self.field, geometry)
 
 
 @dataclasses.dataclass(frozen=True, kw_only=True)
@@ -216,7 +186,7 @@ class Constant(_Profile):
     value: float
     Config = _Strict
 
-    def _build(self) -> SpatialField:
+    def _build(self) -> ProfileField:
         return constant_field(self.value)
 
 
@@ -246,7 +216,7 @@ class Profile(_Profile):
 
     def __post_init__(self) -> None:
         """Build the profile, to check it."""
-        self.field()
+        _ = self.field
 
     def _build(self) -> CovariateField:
         return covariate_profile(
@@ -288,7 +258,7 @@ class Ramp(_Profile):
 
     def __post_init__(self) -> None:
         """Build the ramp, to check it."""
-        self.field()
+        _ = self.field
 
     def _build(self) -> CovariateField:
         return covariate_ramp(

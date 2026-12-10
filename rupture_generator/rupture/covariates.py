@@ -14,10 +14,10 @@ interface-coupling raster sampled at :attr:`~rupture_generator.geometry.Geometry
 is any function of the chart. :func:`covariate_profile` and :func:`covariate_ramp`
 build a profile on either kind, as :func:`~rupture_generator.rupture.medium.interpolated_field`
 and :func:`~rupture_generator.rupture.medium.ramp_field` build one on depth. A profile
-that needs more of the chart than one covariate is a :class:`ChartField`, a spatial
-field with an ``on_chart`` method, which :func:`chart_field` makes of a function.
-Every model reads a profile by its ``on_chart`` where it has one, and at the cell
-centres otherwise, so a plain function of position reads as it always has.
+that needs more of the chart than one covariate is a :class:`ChartField`, anything
+with an ``on_chart`` method, which :func:`chart_field` makes of a function. A model
+takes either kind of profile, a :data:`ProfileField`: it reads a :class:`ChartField`
+by its ``on_chart`` and a plain function of position at the cell centres.
 
 Every covariate but depth is a distance or fraction **on the fault**, a property of
 the chart: :attr:`~rupture_generator.geometry.Geometry.dip_km` and the rest, which say
@@ -159,27 +159,11 @@ def read_covariate(geometry: Geometry, covariate: str | Covariate) -> CellArray:
 
 @runtime_checkable
 class ChartField(Protocol):
-    """A :data:`SpatialField` that a model reads on its chart rather than at positions.
+    """A profile that a model reads on its chart rather than at positions.
 
     Wherever a model takes a profile, :func:`read_profile` reads one of these by its
-    ``on_chart``, so it may read covariates, or anything else of the chart. Called at
-    positions, it reads them as it can, or refuses them.
+    ``on_chart``, so it may read covariates, or anything else of the chart.
     """
-
-    def __call__(self, positions_km: np.ndarray, /) -> np.ndarray:
-        """Read the profile at positions, where it can.
-
-        Parameters
-        ----------
-        positions_km : numpy.ndarray
-            Positions ``(..., 3)``, depth last in kilometres.
-
-        Returns
-        -------
-        numpy.ndarray
-            The profile at each position ``(...)``.
-        """
-        ...
 
     def on_chart(self, geometry: Geometry) -> CellArray:
         """Read the profile on a chart's cells.
@@ -197,12 +181,17 @@ class ChartField(Protocol):
         ...
 
 
-def read_profile(profile: SpatialField, geometry: Geometry) -> np.ndarray:
+type ProfileField = SpatialField | ChartField
+"""What a model takes as a profile: a function of position, read at the cell centres,
+or a :class:`ChartField`, read on the chart."""
+
+
+def read_profile(profile: ProfileField, geometry: Geometry) -> np.ndarray:
     """Read a profile on a chart's cells, by its ``on_chart`` or at the cell centres.
 
     Parameters
     ----------
-    profile : SpatialField
+    profile : ProfileField
         The profile: a :class:`ChartField`, read by its ``on_chart``, or any other
         function of position, read at the cell centres.
     geometry : Geometry
@@ -218,21 +207,11 @@ def read_profile(profile: SpatialField, geometry: Geometry) -> np.ndarray:
     return profile(geometry.centres)
 
 
-def _on_chart_only(what: str) -> RuptureGeneratorError:
-    return RuptureGeneratorError(
-        f"{what} is read on a chart, by on_chart, not at positions"
-    )
-
-
 @dataclasses.dataclass(frozen=True)
 class _OnChart:
     """A function of the chart, as :func:`chart_field` makes it a profile."""
 
     function: Callable[[Geometry], ArrayLike]
-
-    def __call__(self, positions_km: np.ndarray, /) -> np.ndarray:
-        """Refuse positions, which hold no chart."""
-        raise _on_chart_only("a profile of the chart")
 
     def on_chart(self, geometry: Geometry) -> CellArray:
         """Read the profile on a chart's cells.
@@ -262,7 +241,7 @@ def chart_field(function: Callable[[Geometry], ArrayLike]) -> ChartField:
     Returns
     -------
     ChartField
-        The profile, which refuses to be read at positions.
+        The profile.
 
     Examples
     --------
@@ -305,29 +284,6 @@ class CovariateField:
             The profile at each cell's covariate.
         """
         return self.function(read_covariate(geometry, self.covariate))
-
-    def __call__(self, positions_km: np.ndarray) -> np.ndarray:
-        """Read a depth profile at positions, as a :data:`SpatialField` does.
-
-        Parameters
-        ----------
-        positions_km : numpy.ndarray
-            Positions ``(..., 3)``, depth last in kilometres.
-
-        Returns
-        -------
-        numpy.ndarray
-            The profile at each position's depth ``(...)``.
-
-        Raises
-        ------
-        RuptureGeneratorError
-            For a profile of any covariate but depth, which a position alone doesn't
-            give.
-        """
-        if self.covariate != DEPTH_KM:
-            raise _on_chart_only(f"a profile of {self.covariate!r}")
-        return self.function(np.asarray(positions_km)[..., DEPTH])
 
 
 def covariate_profile(
@@ -429,6 +385,7 @@ __all__ = [
     "ChartField",
     "Covariate",
     "CovariateField",
+    "ProfileField",
     "chart_field",
     "check_covariate",
     "covariate_profile",
