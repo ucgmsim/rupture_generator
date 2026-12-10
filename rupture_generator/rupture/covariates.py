@@ -12,8 +12,7 @@ places a transition where depth cannot.
 :data:`COVARIATES` names the built-in ones, and a covariate from elsewhere, such as an
 interface-coupling raster sampled at :attr:`~rupture_generator.geometry.Geometry.centres`,
 is any function of the chart. :func:`covariate_profile` and :func:`covariate_ramp`
-build a profile on either kind, as :func:`~rupture_generator.rupture.medium.interpolated_field`
-and :func:`~rupture_generator.rupture.medium.ramp_field` build one on depth. A profile
+build a profile on either kind, ``"depth_km"`` included. A profile
 that needs more of the chart than one covariate is a :class:`ChartField`, anything
 with an ``on_chart`` method, which :func:`chart_field` makes of a function. A model
 takes either kind of profile, a :data:`ProfileField`: it reads a :class:`ChartField`
@@ -291,8 +290,15 @@ def covariate_profile(
 ) -> CovariateField:
     """Build a profile of a covariate from points, linear between them, flat beyond.
 
-    :func:`~rupture_generator.rupture.medium.interpolated_field` on a covariate. On
-    ``"depth_km"`` it gives the same values as that field does.
+    :func:`numpy.interp` holds the end values outside the points, which lets one call
+    describe a whole profile rather than one ramp per transition:
+
+    - A ramp, such as the weight tying shallow rise time to slip, takes two points,
+      ``[1, 3]`` against ``[0, 1]``.
+    - The two-sided rise-time stretch takes four, ``[5, 8, 15, 20]`` against
+      ``[2, 1, 1, 2]``. Pulses lengthen near the ground surface and again at depth, and
+      the factor stays at exactly 1 through the middle of the fault.
+    - A measured profile takes one point per measurement.
 
     Parameters
     ----------
@@ -313,7 +319,9 @@ def covariate_profile(
     RuptureGeneratorError
         If the points fail to increase, the values fail to give one finite number per
         point, the covariate's name is no built-in's, or the points lie wholly outside
-        the built-in's :data:`RANGES`.
+        the built-in's :data:`RANGES`. :func:`numpy.interp` reads unsorted points as a
+        different profile rather than as a mistake, so the ordering check is the one
+        that matters.
     """
     at, heights = checked_profile(points, values, "points")
     if isinstance(covariate, str) and covariate in RANGES:
@@ -340,9 +348,6 @@ def covariate_ramp(
     above: float,
 ) -> CovariateField:
     """Build a profile that ramps linearly from one value to another along a covariate.
-
-    :func:`~rupture_generator.rupture.medium.ramp_field` on a covariate, its
-    ``shallow`` and ``deep`` now the values below and above the ramp.
 
     Parameters
     ----------

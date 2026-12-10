@@ -36,10 +36,14 @@ import scipy as sp
 
 from rupture_generator.errors import RuptureGeneratorError
 from rupture_generator.geometry import CellArray, CellMask, Geometry
-from rupture_generator.rupture.covariates import ProfileField, read_profile
+from rupture_generator.rupture.covariates import (
+    DEPTH_KM,
+    ProfileField,
+    covariate_ramp,
+    read_profile,
+)
 from rupture_generator.rupture.medium import (
     constant_field,
-    ramp_field,
     rigidity_pa,
 )
 from rupture_generator.rupture.source import (
@@ -594,8 +598,10 @@ STATIONARY: Noise = (NoiseFamily(),)
 """genslip's Mai & Beroza (2002) lengths and the default Hurst exponent everywhere."""
 
 GP_HYBRID: Noise = (
-    NoiseFamily(GENSLIP_SUZUKI_2022, weight=ramp_field(6.5, 1.5, 1.0, 0.0)),
-    NoiseFamily(weight=ramp_field(6.5, 1.5, 0.0, 1.0)),
+    NoiseFamily(
+        GENSLIP_SUZUKI_2022, weight=covariate_ramp(DEPTH_KM, 6.5, 1.5, 1.0, 0.0)
+    ),
+    NoiseFamily(weight=covariate_ramp(DEPTH_KM, 6.5, 1.5, 0.0, 1.0)),
 )
 """Graves & Pitarka's hybrid, as genslip v5.6.3 configures it by default.
 

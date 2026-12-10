@@ -202,10 +202,8 @@ def constant_field(value: float) -> SpatialField:
     return field
 
 
-def _increasing_depths(
-    depth_km: ArrayLike, what: str, noun: str = "depths"
-) -> np.ndarray:
-    """Depths, or other points, as a non-empty, finite, strictly increasing 1-D array.
+def _increasing(points: ArrayLike, what: str, noun: str) -> np.ndarray:
+    """Points, such as depths, as a non-empty, finite, strictly increasing 1-D array.
 
     Raises
     ------
@@ -213,16 +211,16 @@ def _increasing_depths(
         Otherwise: which interval a depth falls in, or what lies between two points, is
         ambiguous in any other order.
     """
-    depths = np.asarray(depth_km, dtype=np.float64)
-    if depths.ndim != 1 or depths.size == 0:
+    at = np.asarray(points, dtype=np.float64)
+    if at.ndim != 1 or at.size == 0:
         raise RuptureGeneratorError(
-            f"the {what} are shaped {depths.shape}; they want a non-empty list of {noun}"
+            f"the {what} are shaped {at.shape}; they want a non-empty list of {noun}"
         )
-    if not np.all(np.isfinite(depths)):
-        raise RuptureGeneratorError(f"the {what} {depths.tolist()} are not all finite")
-    if np.any(np.diff(depths) <= 0.0):
-        raise RuptureGeneratorError(f"the {what} {depths.tolist()} do not increase")
-    return depths
+    if not np.all(np.isfinite(at)):
+        raise RuptureGeneratorError(f"the {what} {at.tolist()} are not all finite")
+    if np.any(np.diff(at) <= 0.0):
+        raise RuptureGeneratorError(f"the {what} {at.tolist()} do not increase")
+    return at
 
 
 @dataclasses.dataclass(frozen=True)
@@ -247,7 +245,7 @@ class Layers:
 
     def __post_init__(self) -> None:
         """Refuse boundaries that fail to form a stack of layers."""
-        bottoms = _increasing_depths(self.bottom_depth_km, "layer boundaries")
+        bottoms = _increasing(self.bottom_depth_km, "layer boundaries", "depths")
         if bottoms[0] <= 0.0:
             raise RuptureGeneratorError(
                 f"the shallowest layer reaches {bottoms[0]} km, which is not below the "
@@ -318,50 +316,8 @@ def layered_field(layers: Layers, per_layer: ArrayLike, *, name: str) -> Spatial
     return field
 
 
-def interpolated_field(depth_km: np.ndarray, values: np.ndarray) -> SpatialField:
-    """Build a depth profile from points, linear between them.
-
-    A thin wrapper on :func:`numpy.interp`, which holds the end values outside the
-    given depths, so the profile is flat shallower than the first point and deeper
-    than the last. That clamping lets one call describe a whole profile, rather
-    than one ramp per transition:
-
-    - A ramp, such as the weight tying shallow rise time to slip, takes two points,
-      ``[1, 3]`` against ``[0, 1]``.
-    - The two-sided rise-time stretch takes four, ``[5, 8, 15, 20]`` against
-      ``[2, 1, 1, 2]``. Pulses lengthen near the ground surface and again at depth, and
-      the factor stays at exactly 1 through the middle of the fault.
-    - A measured profile takes one point per measurement.
-
-    Parameters
-    ----------
-    depth_km : np.ndarray
-        Depths of the points in kilometres, strictly increasing.
-    values : np.ndarray
-        The profile's value at each depth.
-
-    Returns
-    -------
-    SpatialField
-        The profile at each position's depth.
-
-    Raises
-    ------
-    RuptureGeneratorError
-        If the depths fail to increase, or the values fail to give one finite number
-        per depth. :func:`numpy.interp` reads unsorted points as a different profile
-        rather than as a mistake, so the ordering check is the one that matters.
-    """
-    depths, heights = checked_profile(depth_km, values)
-
-    def field(positions_km: np.ndarray) -> np.ndarray:
-        return np.interp(positions_km[..., DEPTH], depths, heights)
-
-    return field
-
-
 def checked_profile(
-    points: ArrayLike, values: ArrayLike, noun: str = "depths"
+    points: ArrayLike, values: ArrayLike, noun: str
 ) -> tuple[np.ndarray, np.ndarray]:
     """Check a profile's points and values, as :func:`numpy.interp` takes them.
 
@@ -386,7 +342,7 @@ def checked_profile(
         per point. :func:`numpy.interp` reads unsorted points as a different profile
         rather than as a mistake, so the ordering check is the one that matters.
     """
-    at = _increasing_depths(points, f"profile {noun}", noun)
+    at = _increasing(points, f"profile {noun}", noun)
     heights = np.asarray(values, dtype=np.float64)
     if heights.shape != at.shape:
         raise RuptureGeneratorError(
@@ -395,41 +351,6 @@ def checked_profile(
     if not np.all(np.isfinite(heights)):
         raise RuptureGeneratorError("a profile value is not finite")
     return at, heights
-
-
-def ramp_field(
-    centre_km: float, half_width_km: float, shallow: float, deep: float
-) -> SpatialField:
-    """Build a depth profile that ramps linearly from one value to another.
-
-    Parameters
-    ----------
-    centre_km : float
-        Depth of the middle of the ramp in kilometres.
-    half_width_km : float
-        Half the ramp's depth extent in kilometres. The ramp spans
-        ``centre_km +- half_width_km``.
-    shallow : float
-        The value shallower than the ramp.
-    deep : float
-        The value deeper than the ramp.
-
-    Returns
-    -------
-    SpatialField
-        The ramp at each position's depth.
-
-    Raises
-    ------
-    RuptureGeneratorError
-        If the ramp has no width, or its centre or width isn't finite.
-    """
-    if not half_width_km > 0.0:
-        raise RuptureGeneratorError(f"a ramp {half_width_km} km wide is a step")
-    return interpolated_field(
-        np.array([centre_km - half_width_km, centre_km + half_width_km]),
-        np.array([shallow, deep]),
-    )
 
 
 def layered_medium(
@@ -472,9 +393,7 @@ __all__ = [
     "Medium",
     "SpatialField",
     "constant_field",
-    "interpolated_field",
     "layered_field",
     "layered_medium",
-    "ramp_field",
     "rigidity_pa",
 ]

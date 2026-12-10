@@ -18,13 +18,10 @@ from rupture_generator import (
     RuptureModel,
     ShearFractionSpeed,
     chart_field,
-    constant_field,
     covariate_profile,
     covariate_ramp,
     embed,
     generate,
-    interpolated_field,
-    ramp_field,
     read_covariate,
 )
 from rupture_generator import config as rupture_config
@@ -276,19 +273,17 @@ def test_a_profile_wholly_outside_its_covariates_range_is_refused():
 # -------------------------------------------------------------------- profiles
 
 
-def test_a_depth_profile_of_the_covariate_is_the_depth_field():
+def test_a_depth_profile_is_linear_between_its_points_and_flat_beyond():
     geometry, _ = tilted(30.0, 40.0, cells=(6, 5))
-    for ours, theirs in (
-        (
-            covariate_ramp("depth_km", 2.0, 1.0, 0.5, 0.13),
-            ramp_field(2.0, 1.0, 0.5, 0.13),
-        ),
-        (
-            covariate_profile("depth_km", [1.0, 2.0, 3.0], [2.0, 1.0, 2.0]),
-            interpolated_field(np.array([1.0, 2.0, 3.0]), np.array([2.0, 1.0, 2.0])),
-        ),
-    ):
-        np.testing.assert_array_equal(ours.on_chart(geometry), theirs(geometry.centres))
+    depth_km = geometry.centres[..., 2]
+    assert depth_km.min() < 1.0 and depth_km.max() > 3.0
+    ramp = covariate_ramp("depth_km", 2.0, 1.0, 0.5, 0.1)
+    expected = 0.5 - 0.4 * np.clip((depth_km - 1.0) / 2.0, 0.0, 1.0)
+    assert ramp.on_chart(geometry) == pytest.approx(expected)
+    # A V from 2 down to 1 at 2 km and back up to 2 at 3 km: 1 + |d - 2| within.
+    profile = covariate_profile("depth_km", [1.0, 2.0, 3.0], [2.0, 1.0, 2.0])
+    expected = 1.0 + np.minimum(np.abs(depth_km - 2.0), 1.0)
+    assert profile.on_chart(geometry) == pytest.approx(expected)
 
 
 def test_a_slip_blend_on_the_dip_fraction_is_each_family_where_it_is_whole():
@@ -347,68 +342,6 @@ def test_a_profile_can_read_the_whole_chart(scenario):
         scaled = (ratio / expected)[geometry.occupied]
         np.testing.assert_allclose(scaled, scaled[0], rtol=1e-10)
         assert np.ptp(expected[geometry.occupied]) > 0.1
-
-
-# ------------------------------------------------------------ backward compatibility
-
-
-def _legacy(value):
-    """A model with each config profile as the plain function of position it was
-    before covariates."""
-    match value:
-        case rupture_config.Constant():
-            return constant_field(value.value)
-        case rupture_config.Ramp(covariate="depth_km"):
-            return ramp_field(value.centre, value.half_width, value.below, value.above)
-        case rupture_config.Profile(covariate="depth_km"):
-            return interpolated_field(np.array(value.at), np.array(value.values))
-        case tuple():
-            return tuple(map(_legacy, value))
-        case _ if dataclasses.is_dataclass(value) and not isinstance(value, type):
-            fields = dataclasses.fields(value)
-            return dataclasses.replace(
-                value, **{f.name: _legacy(getattr(value, f.name)) for f in fields}
-            )
-    return value
-
-
-@pytest.mark.parametrize(
-    "example",
-    ["two_faults", "two_faults_segments", "alpine_hope", "northridge", "puysegur"],
-)
-def test_every_depth_profile_draws_as_it_did_before_covariates(example):
-    """Each example's profiles, as the plain depth fields they were, draw the same bits."""
-    loaded = rupture_config.load(EXAMPLES / f"{example}.toml")
-    scenario = rupture_config.build(
-        dataclasses.replace(
-            loaded,
-            geometry=dataclasses.replace(
-                loaded.geometry, spacing_km=max(loaded.geometry.spacing_km, 1.0)
-            ),
-        )
-    )
-    model = scenario.model
-    legacy = (
-        {name: _legacy(m) for name, m in model.items()}
-        if isinstance(model, dict)
-        else _legacy(model)
-    )
-    ours, theirs = (
-        _draw(scenario, model, scenario.seed),
-        _draw(scenario, legacy, scenario.seed),
-    )
-    for name in ours:
-        for field in (
-            "slip_m",
-            "rise_time_s",
-            "rake_deg",
-            "onset_s",
-            "speed_km_s",
-            "beta",
-        ):
-            np.testing.assert_array_equal(
-                getattr(ours[name], field), getattr(theirs[name], field), err_msg=field
-            )
 
 
 @pytest.mark.parametrize(
