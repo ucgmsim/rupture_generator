@@ -139,6 +139,20 @@ def test_a_ridges_flanks_are_sides_whatever_the_spacing():
         assert abs(dip_km - readings[1.0]) <= 2.0 * spacing_km
 
 
+def test_an_outline_with_no_edge_along_strike_warns():
+    """A band that steps down two rows a column, steeper than an edge may run
+    everywhere, so no column's top qualifies as the up-dip edge."""
+    columns = 40
+    occupied = np.zeros((2 * columns + 3, columns), dtype=bool)
+    for column in range(columns):
+        occupied[2 * column : 2 * column + 3, column] = True
+    geometry = _chart(occupied)
+    with pytest.warns(UserWarning, match="up-dip edge"):
+        dip_km = geometry.dip_km
+    # Every column's top is taken to be on the edge.
+    assert dip_km[2 * np.arange(columns), np.arange(columns)] == pytest.approx(0.5)
+
+
 def test_the_charts_covariates_are_read_only():
     geometry = holed()
     for name in COVARIATES:

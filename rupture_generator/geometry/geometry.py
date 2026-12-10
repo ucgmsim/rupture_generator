@@ -11,6 +11,7 @@ so nodes off the fault need only be finite.
 import dataclasses
 import functools
 import itertools
+import warnings
 
 import numpy as np
 import scipy as sp
@@ -378,7 +379,7 @@ class Geometry:
         :data:`EDGE_WINDOW_KM` to either side slope at most
         :data:`EDGE_MAX_ANGLE_DEG` from strike. The slope is the sum of the tops'
         steps down dip, each taken as positive, over the window's width. If no top
-        qualifies, all do. The other edges are found the same way.
+        qualifies, all do, with a warning. The other edges are found the same way.
         """
         occupied = self.occupied
         lines = np.flatnonzero(occupied.any(axis=axis))
@@ -393,6 +394,13 @@ class Geometry:
         moved_across = (lines[high] - lines[low]) * across_km
         on = moved_along <= np.tan(np.radians(EDGE_MAX_ANGLE_DEG)) * moved_across
         if not on.any():
+            edge = (("up-dip edge", "down-dip edge"), ("first end", "last end"))[axis]
+            warnings.warn(
+                f"no stretch of the fault's outline runs within {EDGE_MAX_ANGLE_DEG:g}° "
+                f"of its {edge[reverse]} over {EDGE_WINDOW_KM:g} km, so every line's "
+                "end is taken to be on it",
+                stacklevel=2,
+            )
             on[:] = True
         midpoints = np.zeros_like(self._outline)
         sides = (2 * ends[on], 2 * lines[on] + 1)
@@ -453,6 +461,14 @@ class Geometry:
         every column. Each cell off the fault takes the value of the fault cell
         nearest it on the chart, as every distance on the fault does. On a plane it
         is the distance down dip from the top edge.
+
+        Warns
+        -----
+        UserWarning
+            If no stretch of the outline qualifies as the up-dip edge, so every
+            column's top is taken to be on it. :attr:`dip_fraction`,
+            :attr:`strike_km` and :attr:`strike_fraction` warn likewise for their
+            edges.
         """
         return self._from_edge(0, reverse=False)
 
