@@ -375,14 +375,14 @@ def check_cells(
     return values
 
 
-def read_at_centres(
+def read_on_chart(
     geometry: Geometry,
     name: str,
     field: ProfileField,
     accept: Callable[[CellArray], np.ndarray],
     wanted: str,
 ) -> CellArray:
-    """Read a spatial field at a chart's cell centres, or a profile on it, and check it.
+    """Read a field or profile on a chart's cells, and check it.
 
     Parameters
     ----------
@@ -653,7 +653,7 @@ def embed(
             for family in noise
         ],
         [
-            read_at_centres(
+            read_on_chart(
                 geometry, "a noise weight", family.weight, np.isfinite, "finite values"
             )
             for family in noise
@@ -906,10 +906,10 @@ class CorrelatedRise:
             If a profile reads out of range on this chart.
         """
         geometry = context.geometry
-        factor = read_at_centres(
+        factor = read_on_chart(
             geometry, "the rise-time factor", self.factor, positive, "positive values"
         )
-        slip_weight = read_at_centres(
+        slip_weight = read_on_chart(
             geometry,
             "the rise-time slip weight",
             self.slip_weight,
@@ -1039,7 +1039,7 @@ class ShearFractionSpeed:
         RuptureGeneratorError
             If the speed factor reads out of range on this chart.
         """
-        factor = read_at_centres(
+        factor = read_on_chart(
             context.geometry,
             "the rupture speed factor",
             self.factor,

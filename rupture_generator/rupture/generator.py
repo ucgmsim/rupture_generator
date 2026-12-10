@@ -33,7 +33,7 @@ from rupture_generator.rupture.models import (
     SegmentContext,
     check_cells,
     positive,
-    read_at_centres,
+    read_on_chart,
 )
 from rupture_generator.rupture.propagator import DEFAULT_JUMP_MODEL, JumpModel
 from rupture_generator.rupture.realisation import Realisation
@@ -259,21 +259,21 @@ def generate_segment(
     context = SegmentContext(
         geometry=geometry,
         source=source,
-        shear_speed_km_s=read_at_centres(
+        shear_speed_km_s=read_on_chart(
             geometry,
             "shear speed",
             medium.shear_speed_km_s,
             positive,
             "positive values",
         ),
-        density_g_cm3=read_at_centres(
+        density_g_cm3=read_on_chart(
             geometry, "density", medium.density_g_cm3, positive, "positive values"
         ),
     )
     beta = (
         None
         if model.pulse.beta is None
-        else read_at_centres(
+        else read_on_chart(
             geometry,
             "beta",
             model.pulse.beta,

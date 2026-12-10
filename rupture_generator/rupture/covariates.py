@@ -47,8 +47,7 @@ type Covariate = Callable[[Geometry], ArrayLike]
 """A covariate from elsewhere: given a chart, one finite value per cell, ``(n_i, n_j)``."""
 
 DEPTH_KM = "depth_km"
-"""The covariate a profile reads when it names none, as every profile did before
-covariates."""
+"""The covariate a profile reads when it names none."""
 
 
 # ------------------------------------------------------------- the built-in ones

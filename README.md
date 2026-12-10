@@ -367,8 +367,8 @@ ruptures = generate(realisation, medium, sources, models, seed=seed)
 
 All other fields can be modified in the same manner.
 
-A profile in the API is a function of position, as `ramp_field` builds one of depth,
-or a `ChartField`, which a model reads on the chart by its `on_chart` method.
+A profile in the API is a function of position, such as `constant_field`, or a
+`ChartField`, which a model reads on the chart by its `on_chart` method.
 `covariate_ramp` and `covariate_profile` build one on a covariate, a name from the
 table above or any function of the chart, such as a raster sampled at the cell
 centres. `chart_field` makes any function of the chart a profile.
@@ -399,13 +399,15 @@ creeping = covariate_ramp(
     lambda chart: coupling(chart.centres[..., :2]), 0.5, 0.2, 2.0, 1.0
 )
 
-# Anything else of the chart: the down-dip fraction, but only where the fault is
-# shallower than 30 degrees.
+# Anything else of the chart: rise time follows slip more closely down dip, but
+# only where the fault dips less than 30 degrees.
 gentle = chart_field(
     lambda chart: read_covariate(chart, "dip_fraction") * (chart.dip_deg < 30.0)
 )
 
-model = RuptureModel(slip=slip, rise=CorrelatedRise(factor=creeping))
+model = RuptureModel(
+    slip=slip, rise=CorrelatedRise(factor=creeping, slip_weight=gentle)
+)
 ```
 
 ---
