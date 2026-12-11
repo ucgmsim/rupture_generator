@@ -22,6 +22,7 @@ full.
 filled in, which records what a run used.
 """
 
+import collections
 import dataclasses
 import gzip
 import tomllib
@@ -412,18 +413,17 @@ def _aliases(value: object) -> Literal["nshm"] | dict[str, str]:
         raise RuptureGeneratorError(
             f"{value!r} is not 'nshm' or a table of property names"
         )
-    valid = ", ".join(PROPERTIES)
     unknown = sorted(set(value.values()) - set(PROPERTIES))
     if unknown:
         raise RuptureGeneratorError(
-            f"{unknown} are not section properties, which are {valid}"
+            f"{unknown} are not section properties, which are {', '.join(PROPERTIES)}"
         )
-    targets = list(value.values())
-    repeated = sorted({target for target in targets if targets.count(target) > 1})
+    counts = collections.Counter(value.values())
+    repeated = sorted(target for target, count in counts.items() if count > 1)
     if repeated:
         raise RuptureGeneratorError(
-            f"{repeated} are each the alias of more than one name, and each of "
-            f"{valid} takes one"
+            f"{repeated} each have more than one name in the table, and a property "
+            "takes one"
         )
     return value
 

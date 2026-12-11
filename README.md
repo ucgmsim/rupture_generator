@@ -176,7 +176,7 @@ LowerDepth = "lower_depth_km"
 ```
 
 The config is checked as it loads: an alias to anything but those five properties, or
-two names for one property, is an error that lists the five.
+two names for one property, is an error.
 
 `[hypocentre]` names a segment and one position on it, in one of three forms.
 

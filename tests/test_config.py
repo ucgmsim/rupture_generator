@@ -458,7 +458,7 @@ def test_a_path_is_one_file_or_a_list_resolved_against_the_config(tmp_path):
     assert rupture_config.load(again) == listed
 
 
-USGS_NAMES = {
+OTHER_NAMES = {
     "Name": "name",
     "Dip": "dip_deg",
     "DipDirection": "dip_direction_deg",
@@ -499,13 +499,13 @@ def _renamed(tmp_path, names: dict[str, str], aliases: str):
     [
         (NSHM_ALIASES, '"nshm"', "nshm"),
         (
-            USGS_NAMES,
+            OTHER_NAMES,
             "{ "
             + ", ".join(
-                f'{source} = "{target}"' for source, target in USGS_NAMES.items()
+                f'{source} = "{target}"' for source, target in OTHER_NAMES.items()
             )
             + " }",
-            USGS_NAMES,
+            OTHER_NAMES,
         ),
     ],
 )
@@ -530,7 +530,6 @@ VALID = "name, dip_deg, dip_direction_deg, upper_depth_km, lower_depth_km"
 
 def test_the_nshm_set_names_every_section_property_once():
     assert sorted(NSHM_ALIASES.values()) == sorted(PROPERTIES)
-    assert rupture_config._aliases("nshm") == "nshm"
 
 
 @pytest.mark.parametrize(
@@ -554,8 +553,8 @@ def test_the_nshm_set_names_every_section_property_once():
         (
             '{ Dip = "dip_deg", DipDeg = "dip_deg" }',
             (
-                "geometry.aliases: ['dip_deg'] are each the alias of more than one "
-                f"name, and each of {VALID} takes one"
+                "geometry.aliases: ['dip_deg'] each have more than one name in the "
+                "table, and a property takes one"
             ),
         ),
     ],
