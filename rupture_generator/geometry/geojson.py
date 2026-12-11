@@ -32,6 +32,9 @@ NSHM_ALIASES: Mapping[str, str] = {
 }
 """The New Zealand hazard model's property names mapped to module convention."""
 
+ALIAS_SETS: Mapping[str, Mapping[str, str]] = {"nshm": NSHM_ALIASES}
+"""The alias tables a config's ``[geometry] aliases`` selects by name."""
+
 PARALLEL_TOLERANCE_DEG = 5.0
 """How close to a plane's strike a dip direction may point before it is not diagnostic for strike ordering."""
 

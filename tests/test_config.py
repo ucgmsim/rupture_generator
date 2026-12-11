@@ -7,7 +7,7 @@ import pytest
 
 from rupture_generator import RuptureGeneratorError
 from rupture_generator import config as rupture_config
-from rupture_generator.geometry import NSHM_ALIASES, PROPERTIES
+from rupture_generator.geometry import ALIAS_SETS, PROPERTIES
 from rupture_generator.rupture.source import MAI_BEROZA
 
 from .conftest import EXAMPLE
@@ -497,7 +497,7 @@ def _renamed(tmp_path, names: dict[str, str], aliases: str):
 @pytest.mark.parametrize(
     ("names", "aliases", "expected"),
     [
-        (NSHM_ALIASES, '"nshm"', "nshm"),
+        *((names, f'"{name}"', name) for name, names in ALIAS_SETS.items()),
         (
             OTHER_NAMES,
             "{ "
@@ -528,8 +528,9 @@ def test_aliases_read_a_file_under_other_names_as_the_example(
 VALID = "name, dip_deg, dip_direction_deg, upper_depth_km, lower_depth_km"
 
 
-def test_the_nshm_set_names_every_section_property_once():
-    assert sorted(NSHM_ALIASES.values()) == sorted(PROPERTIES)
+@pytest.mark.parametrize("name", ALIAS_SETS)
+def test_a_named_alias_set_names_every_section_property_once(name):
+    assert sorted(ALIAS_SETS[name].values()) == sorted(PROPERTIES)
 
 
 @pytest.mark.parametrize(

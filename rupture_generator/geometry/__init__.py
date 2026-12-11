@@ -2,6 +2,7 @@
 
 from rupture_generator.geometry.crs import check_coverage, projected_crs
 from rupture_generator.geometry.geojson import (
+    ALIAS_SETS,
     NSHM_ALIASES,
     PROPERTIES,
     Segment,
@@ -22,6 +23,7 @@ from rupture_generator.geometry.surface import (
 )
 
 __all__ = [
+    "ALIAS_SETS",
     "NSHM_ALIASES",
     "PROPERTIES",
     "CellArray",
