@@ -1,4 +1,5 @@
 import dataclasses
+import json
 import tomllib
 
 import numpy as np
@@ -6,6 +7,7 @@ import pytest
 
 from rupture_generator import RuptureGeneratorError
 from rupture_generator import config as rupture_config
+from rupture_generator.geometry import NSHM_ALIASES, PROPERTIES
 from rupture_generator.rupture.source import MAI_BEROZA
 
 from .conftest import EXAMPLE
@@ -454,6 +456,121 @@ def test_a_path_is_one_file_or_a_list_resolved_against_the_config(tmp_path):
     again = tmp_path / "again.toml"
     again.write_text(rupture_config.dump(listed))
     assert rupture_config.load(again) == listed
+
+
+USGS_NAMES = {
+    "Name": "name",
+    "Dip": "dip_deg",
+    "DipDirection": "dip_direction_deg",
+    "UpperDepth": "upper_depth_km",
+    "LowerDepth": "lower_depth_km",
+}
+"""A table of property names other than the module's or the NSHM's."""
+
+
+def _nodes(path) -> dict[str, np.ndarray]:
+    loaded = rupture_config.load(path)
+    geometry = dataclasses.replace(loaded.geometry, spacing_km=0.5)
+    scenario = rupture_config.build(dataclasses.replace(loaded, geometry=geometry))
+    return {name: chart.nodes for name, chart in scenario.realisation.items()}
+
+
+def _renamed(tmp_path, names: dict[str, str], aliases: str):
+    """The example, its sections' properties renamed from ``names``' values to keys."""
+    sections = json.loads(EXAMPLE.with_name("two_faults.geojson").read_text())
+    renamed = {target: source for source, target in names.items()}
+    for feature in sections["features"]:
+        feature["properties"] = {
+            renamed[key]: value for key, value in feature["properties"].items()
+        }
+    (tmp_path / "renamed.geojson").write_text(json.dumps(sections))
+    path = tmp_path / "renamed.toml"
+    path.write_text(
+        BASE.replace(
+            'path = "two_faults.geojson"',
+            f'path = "renamed.geojson"\naliases = {aliases}',
+        )
+    )
+    return path
+
+
+@pytest.mark.parametrize(
+    ("names", "aliases", "expected"),
+    [
+        (NSHM_ALIASES, '"nshm"', "nshm"),
+        (
+            USGS_NAMES,
+            "{ "
+            + ", ".join(
+                f'{source} = "{target}"' for source, target in USGS_NAMES.items()
+            )
+            + " }",
+            USGS_NAMES,
+        ),
+    ],
+)
+def test_aliases_read_a_file_under_other_names_as_the_example(
+    tmp_path, names, aliases, expected
+):
+    path = _renamed(tmp_path, names, aliases)
+    loaded = rupture_config.load(path)
+    assert loaded.geometry.aliases == expected
+    again = tmp_path / "again.toml"
+    again.write_text(rupture_config.dump(loaded))
+    assert rupture_config.load(again) == loaded
+    nodes = _nodes(path)
+    plain = _nodes(EXAMPLE)
+    assert nodes.keys() == plain.keys()
+    for name in plain:
+        np.testing.assert_array_equal(nodes[name], plain[name])
+
+
+VALID = "name, dip_deg, dip_direction_deg, upper_depth_km, lower_depth_km"
+
+
+def test_the_nshm_set_names_every_section_property_once():
+    assert sorted(NSHM_ALIASES.values()) == sorted(PROPERTIES)
+    assert rupture_config._aliases("nshm") == "nshm"
+
+
+@pytest.mark.parametrize(
+    ("aliases", "message"),
+    [
+        (
+            '"usgs"',
+            "geometry.aliases: 'usgs' is not 'nshm' or a table of property names",
+        ),
+        (
+            "{ Dip = 60 }",
+            "geometry.aliases: {'Dip': 60} is not 'nshm' or a table of property names",
+        ),
+        (
+            '{ Dip = "dip", Rake = "rake" }',
+            (
+                "geometry.aliases: ['dip', 'rake'] are not section properties, "
+                f"which are {VALID}"
+            ),
+        ),
+        (
+            '{ Dip = "dip_deg", DipDeg = "dip_deg" }',
+            (
+                "geometry.aliases: ['dip_deg'] are each the alias of more than one "
+                f"name, and each of {VALID} takes one"
+            ),
+        ),
+    ],
+)
+def test_a_bad_alias_table_is_refused_when_loaded(tmp_path, aliases, message):
+    path = tmp_path / "bad.toml"
+    path.write_text(
+        BASE.replace(
+            'path = "two_faults.geojson"',
+            f'path = "two_faults.geojson"\naliases = {aliases}',
+        )
+    )
+    with pytest.raises(RuptureGeneratorError) as raised:
+        rupture_config.load(path)
+    assert str(raised.value) == message
 
 
 def _with_hypocentre(**position) -> rupture_config.RuptureConfig:

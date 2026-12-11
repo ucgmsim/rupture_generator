@@ -23,6 +23,15 @@ from rupture_generator.geometry.geometry import Geometry
 type TraceArray = np.ndarray[tuple[int, int], np.dtype[np.float64]]
 """Surface trace, ``(n+1, 2)``: longitude and latitude in WGS84 degrees."""
 
+PROPERTIES = (
+    "name",
+    "dip_deg",
+    "dip_direction_deg",
+    "upper_depth_km",
+    "lower_depth_km",
+)
+"""The property names a section is read under, which an alias table maps onto."""
+
 NSHM_ALIASES: Mapping[str, str] = {
     "FaultName": "name",
     "DipDeg": "dip_deg",

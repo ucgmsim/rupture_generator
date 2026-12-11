@@ -155,6 +155,29 @@ crs = "EPSG:2193"
 spacing_km = 0.1
 ```
 
+A GeoJSON section has the properties `name`, `dip_deg`, `dip_direction_deg`,
+`upper_depth_km` and `lower_depth_km`. A file that gives them other names needs
+`aliases`. `aliases = "nshm"` reads the NZ NSHM's names (`FaultName`, `DipDeg`,
+`DipDir`, `UpDepth`, `LowDepth`). A table maps each name in the file to the property
+it stands for, so a fault model from another source needs no code change:
+
+```toml
+[geometry]
+path = "faults.geojson"
+crs = "EPSG:32611"
+spacing_km = 0.1
+
+[geometry.aliases]
+Name = "name"
+Dip = "dip_deg"
+DipDirection = "dip_direction_deg"
+UpperDepth = "upper_depth_km"
+LowerDepth = "lower_depth_km"
+```
+
+The config is checked as it loads: an alias to anything but those five properties, or
+two names for one property, is an error that lists the five.
+
 `[hypocentre]` names a segment and one position on it, in one of three forms.
 
 | Keys                                | Position                                                    |

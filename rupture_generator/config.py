@@ -45,6 +45,7 @@ from mashumaro.types import Discriminator
 from rupture_generator.errors import RuptureGeneratorError
 from rupture_generator.geometry import (
     NSHM_ALIASES,
+    PROPERTIES,
     Geometry,
     geometry_from_geojson,
     geometry_from_tsurf,
@@ -394,6 +395,39 @@ def _paths(value: object) -> tuple[Path, ...]:
     return tuple(Path(path) for path in paths)
 
 
+def _aliases(value: object) -> Literal["nshm"] | dict[str, str]:
+    """Read ``[geometry] aliases``, ``"nshm"`` or a table of source to section names.
+
+    Raises
+    ------
+    RuptureGeneratorError
+        For any other name, a table with a value that isn't a section property's name,
+        or a table that maps two names onto one.
+    """
+    if value == "nshm":
+        return "nshm"
+    if not isinstance(value, dict) or not all(
+        isinstance(target, str) for target in value.values()
+    ):
+        raise RuptureGeneratorError(
+            f"{value!r} is not 'nshm' or a table of property names"
+        )
+    valid = ", ".join(PROPERTIES)
+    unknown = sorted(set(value.values()) - set(PROPERTIES))
+    if unknown:
+        raise RuptureGeneratorError(
+            f"{unknown} are not section properties, which are {valid}"
+        )
+    targets = list(value.values())
+    repeated = sorted({target for target in targets if targets.count(target) > 1})
+    if repeated:
+        raise RuptureGeneratorError(
+            f"{repeated} are each the alias of more than one name, and each of "
+            f"{valid} takes one"
+        )
+    return value
+
+
 @dataclasses.dataclass(frozen=True)
 class GeometryConfig:
     """``[geometry]``: where the faults are, and how to grid them.
@@ -411,14 +445,18 @@ class GeometryConfig:
         cover the faults' region, as their UTM zone does.
     spacing_km : float
         The subfault size in kilometres.
-    aliases : {"nshm"}, optional
-        Read the sections' properties under the New Zealand NSHM's names.
+    aliases : "nshm" or dict of str to str, optional
+        The names a GeoJSON file gives the sections' properties: ``"nshm"`` for the
+        New Zealand NSHM's, or a table from each name in the file to the property of
+        :data:`~rupture_generator.geometry.PROPERTIES` it stands for.
     """
 
     path: tuple[Path, ...] = dataclasses.field(metadata={"deserialize": _paths})
     crs: str
     spacing_km: float
-    aliases: Literal["nshm"] | None = None
+    aliases: Literal["nshm"] | dict[str, str] | None = dataclasses.field(
+        default=None, metadata={"deserialize": _aliases}
+    )
     Config = _Strict
 
 
@@ -1059,7 +1097,7 @@ def _charts(geometry: GeometryConfig, crs: pyproj.CRS) -> dict[str, Geometry]:
     RuptureGeneratorError
         If a file describes no fault system, or two faults share a name.
     """
-    aliases = NSHM_ALIASES if geometry.aliases == "nshm" else None
+    aliases = NSHM_ALIASES if geometry.aliases == "nshm" else geometry.aliases
     charts: dict[str, Geometry] = {}
     for path in geometry.path:
         if path.name.endswith(SURFACE_SUFFIXES):
