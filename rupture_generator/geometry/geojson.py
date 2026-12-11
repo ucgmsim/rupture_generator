@@ -10,7 +10,7 @@ sections.
 
 import json
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 from typing import Any, Self, TextIO
 
 import numpy as np
@@ -31,6 +31,9 @@ NSHM_ALIASES: Mapping[str, str] = {
     "LowDepth": "lower_depth_km",
 }
 """The New Zealand hazard model's property names mapped to module convention."""
+
+ALIAS_SETS: Mapping[str, Mapping[str, str]] = {"nshm": NSHM_ALIASES}
+"""The alias tables a config's ``[geometry] aliases`` selects by name."""
 
 PARALLEL_TOLERANCE_DEG = 5.0
 """How close to a plane's strike a dip direction may point before it is not diagnostic for strike ordering."""
@@ -228,6 +231,10 @@ class Segment:
             occupied=np.ones((1, planes), dtype=bool),
             plane_cells=(1,) * planes,
         )
+
+
+PROPERTIES = tuple(field.name for field in fields(Segment) if field.name != "trace")
+"""The property names a section is read under, which an alias table maps onto."""
 
 
 def _named(feature: Mapping[str, Any]) -> str:

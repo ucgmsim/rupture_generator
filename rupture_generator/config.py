@@ -22,6 +22,7 @@ full.
 filled in, which records what a run used.
 """
 
+import collections
 import dataclasses
 import gzip
 import tomllib
@@ -44,7 +45,8 @@ from mashumaro.types import Discriminator
 
 from rupture_generator.errors import RuptureGeneratorError
 from rupture_generator.geometry import (
-    NSHM_ALIASES,
+    ALIAS_SETS,
+    PROPERTIES,
     Geometry,
     geometry_from_geojson,
     geometry_from_tsurf,
@@ -394,6 +396,40 @@ def _paths(value: object) -> tuple[Path, ...]:
     return tuple(Path(path) for path in paths)
 
 
+def _aliases(value: object) -> str | dict[str, str]:
+    """Read ``[geometry] aliases``, a set's name or a table of source to section names.
+
+    Raises
+    ------
+    RuptureGeneratorError
+        For a name that isn't one of :data:`~rupture_generator.geometry.ALIAS_SETS`, a
+        table with a value that isn't a section property's name, or a table that maps
+        two names onto one.
+    """
+    if isinstance(value, str) and value in ALIAS_SETS:
+        return value
+    if not isinstance(value, dict) or not all(
+        isinstance(target, str) for target in value.values()
+    ):
+        names = " or ".join(map(repr, ALIAS_SETS))
+        raise RuptureGeneratorError(
+            f"{value!r} is not {names} or a table of property names"
+        )
+    unknown = sorted(set(value.values()) - set(PROPERTIES))
+    if unknown:
+        raise RuptureGeneratorError(
+            f"{unknown} are not section properties, which are {', '.join(PROPERTIES)}"
+        )
+    counts = collections.Counter(value.values())
+    repeated = sorted(target for target, count in counts.items() if count > 1)
+    if repeated:
+        raise RuptureGeneratorError(
+            f"{repeated} each have more than one name in the table, and a property "
+            "takes one"
+        )
+    return value
+
+
 @dataclasses.dataclass(frozen=True)
 class GeometryConfig:
     """``[geometry]``: where the faults are, and how to grid them.
@@ -411,14 +447,19 @@ class GeometryConfig:
         cover the faults' region, as their UTM zone does.
     spacing_km : float
         The subfault size in kilometres.
-    aliases : {"nshm"}, optional
-        Read the sections' properties under the New Zealand NSHM's names.
+    aliases : str or dict of str to str, optional
+        The names a GeoJSON file gives the sections' properties: the name of one of
+        :data:`~rupture_generator.geometry.ALIAS_SETS`, as ``"nshm"`` for the New
+        Zealand NSHM's, or a table from each name in the file to the property of
+        :data:`~rupture_generator.geometry.PROPERTIES` it stands for.
     """
 
     path: tuple[Path, ...] = dataclasses.field(metadata={"deserialize": _paths})
     crs: str
     spacing_km: float
-    aliases: Literal["nshm"] | None = None
+    aliases: str | dict[str, str] | None = dataclasses.field(
+        default=None, metadata={"deserialize": _aliases}
+    )
     Config = _Strict
 
 
@@ -1059,7 +1100,9 @@ def _charts(geometry: GeometryConfig, crs: pyproj.CRS) -> dict[str, Geometry]:
     RuptureGeneratorError
         If a file describes no fault system, or two faults share a name.
     """
-    aliases = NSHM_ALIASES if geometry.aliases == "nshm" else None
+    aliases = geometry.aliases
+    if isinstance(aliases, str):
+        aliases = ALIAS_SETS[aliases]
     charts: dict[str, Geometry] = {}
     for path in geometry.path:
         if path.name.endswith(SURFACE_SUFFIXES):
