@@ -10,7 +10,7 @@ sections.
 
 import json
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 from typing import Any, Self, TextIO
 
 import numpy as np
@@ -22,15 +22,6 @@ from rupture_generator.geometry.geometry import Geometry
 
 type TraceArray = np.ndarray[tuple[int, int], np.dtype[np.float64]]
 """Surface trace, ``(n+1, 2)``: longitude and latitude in WGS84 degrees."""
-
-PROPERTIES = (
-    "name",
-    "dip_deg",
-    "dip_direction_deg",
-    "upper_depth_km",
-    "lower_depth_km",
-)
-"""The property names a section is read under, which an alias table maps onto."""
 
 NSHM_ALIASES: Mapping[str, str] = {
     "FaultName": "name",
@@ -237,6 +228,10 @@ class Segment:
             occupied=np.ones((1, planes), dtype=bool),
             plane_cells=(1,) * planes,
         )
+
+
+PROPERTIES = tuple(field.name for field in fields(Segment) if field.name != "trace")
+"""The property names a section is read under, which an alias table maps onto."""
 
 
 def _named(feature: Mapping[str, Any]) -> str:
