@@ -150,3 +150,15 @@ def test_skarlatoudis_in_genslip_is_baylesss_hikurangi_corners():
     assert (relation.strike_exponent, relation.dip_exponent) == (0.5, 0.5)
     assert relation.strike_offset == pytest.approx(2.5482, abs=1e-4)
     assert relation.dip_offset == pytest.approx(2.3882, abs=1e-4)
+
+
+def test_all_correlation_relations_are_exported():
+    # Every relation the module defines is public, so a star import carries it.
+    from rupture_generator.rupture import source
+
+    relations = {
+        name
+        for name, value in vars(source).items()
+        if isinstance(value, CorrelationRelation) and not name.startswith("_")
+    }
+    assert relations <= set(source.__all__)
