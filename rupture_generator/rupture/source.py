@@ -239,7 +239,10 @@ COMPONENT_SEPARATION_KM = 5.0
 """Two segments closer than this below :data:`COMPONENT_DEPTH_KM` may share a component."""
 
 COMPONENT_DIP_DELTA_DEG = 20.0
-"""Two segments whose dips differ by this much or more are never in one component."""
+"""Two segments whose dips differ by this much or more never join directly.
+
+A chain of other segments can still put them in one component.
+"""
 
 COMPONENT_DEPTH_KM = 5.0
 """The depth below which a component's separation is measured, in kilometres."""
@@ -327,7 +330,8 @@ def moment_components(
     separation_km : float
         The separation, in kilometres, below which two segments can join.
     dip_delta_deg : float
-        The difference in dip, in degrees, below which two segments can join.
+        The difference in dip, in degrees, below which two segments can join directly.
+        Segments past it can still share a component through a chain of others.
     depth_km : float
         The depth, in kilometres, below which the separation counts.
 
