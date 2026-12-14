@@ -235,6 +235,23 @@ def test_a_correlation_below_tolerance_by_half_a_length_still_embeds(correlation
     assert all(p >= e for p, e in zip(field.padded, grid.shape))
 
 
+def test_von_karman_is_even_in_the_lag():
+    correlation = VonKarman()
+    lags = np.array([0.0, 0.25, 0.5, 1.0, 3.0])
+    np.testing.assert_array_equal(correlation(-lags), correlation(lags))
+
+
+def test_von_karman_propagates_a_nan_lag():
+    assert np.isnan(VonKarman()(np.array([np.nan, -np.nan]))).all()
+
+
+@pytest.mark.filterwarnings("error")
+def test_von_karman_vanishes_at_an_infinite_lag():
+    np.testing.assert_array_equal(
+        VonKarman()(np.array([np.inf, -np.inf])), np.array([0.0, 0.0])
+    )
+
+
 def _target(covariance, grid, scale=(1.0, 1.0)):
     lags = [
         np.arange(e) * r / (ln * k)
