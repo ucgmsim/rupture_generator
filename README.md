@@ -68,6 +68,7 @@ match the observations of its earthquake.
 | `alpine_hope.toml` | Alpine-Hope Mw 8.31 scenario, rupture 71072 of the 2022 NZ NSHM | [Gerstenberger et al. (2024)](https://doi.org/10.1785/0120230165), on the NZ Community Fault Model v1.0 of [Seebeck et al. (2024)](https://doi.org/10.1080/00288306.2023.2181362) |
 | `hikurangi.toml`   | Hypothetical Mw 8.9 rupture of the whole Hikurangi subduction interface | The triangulated interface of the NZ Community Fault Model v1.0 of [Seebeck et al. (2024)](https://doi.org/10.1080/00288306.2023.2181362) |
 | `puysegur.toml`    | Hypothetical Mw 8.5 rupture of the whole Puysegur subduction interface | The triangulated interface of the NZ Community Fault Model v1.0 of [Seebeck et al. (2024)](https://doi.org/10.1080/00288306.2023.2181362) |
+| `ventura.toml`     | Hypothetical Mw 7.35 rupture of the Pitas Point-Ventura blind thrust, California, a ramp-flat-ramp | The ramp-flat model of [Hubbard et al. (2014)](https://doi.org/10.1785/0120130125) in the [SCEC Community Fault Model 7.0](https://doi.org/10.5281/zenodo.13685611) of [Plesch et al. (2007)](https://doi.org/10.1785/0120050211), welded into one sheet by `examples/ventura_surface.py` |
 | `maule.toml`       | 2010 Mw 8.8 Maule, Chile, earthquake     | Slab2 of [Hayes et al. (2018)](https://doi.org/10.1126/science.aat4723), cut to the outline of SRCMOD s2010MAULEC02HAYE of [Hayes (2017)](https://doi.org/10.1016/j.epsl.2017.04.003) by `examples/maule_surface.py` |
 
 `crustal.toml` is a scenario Mw 6.2 on the Hope fault, and `two_faults.toml` and
@@ -81,6 +82,14 @@ match the observations of its earthquake.
 interface, at 5 km resolution for visualisation purposes, with depth stretched three times and Chile's coastline from
 [Natural Earth](https://www.naturalearthdata.com) at sea level. The black lines are the
 rupture front every ten seconds. [Open it in Rerun's web viewer](https://app.rerun.io/version/0.38.1/?url=https://raw.githubusercontent.com/ucgmsim/rupture_generator/master/docs/maule.rrd) to see an interactive 3D model. Rupture definition is in `examples/maule.toml`*
+
+![Slip on the S-shaped Pitas Point-Ventura thrust beneath the Californian coast, the camera circling it](https://raw.githubusercontent.com/ucgmsim/rupture_generator/master/docs/images/ventura_orbit.gif)
+
+*A hypothetical Mw 7.35 rupture of the Pitas Point-Ventura thrust, which steps from a ramp
+to a nearly level flat and down a second ramp, with depth stretched twice and California's
+coastline from [Natural Earth](https://www.naturalearthdata.com) at sea level. The black
+lines are the rupture front every five seconds. Rupture definition is in
+`examples/ventura.toml`*
 
 ---
 
@@ -379,7 +388,8 @@ pull request against the base branch and posts the comparison.
 - Where an interface lies nearly flat and its mesh dips locally the other way, the cell's
   strike turns by 180 degrees, and a constant rake slips that cell the opposite way:
   on the Hikurangi interface charted at 5 km, 1% of the area, at 3 km depth with
-  dips under 1.3 degrees.
+  dips under 1.3 degrees, and on the Pitas Point-Ventura thrust's flat, 15% of the
+  area, at 7 to 8 km depth.
 - A TSurf file must be in the config's `crs`.
 - Aspects of the Graves and Pitarka method aren't yet implemented. The main
   holdout is roughness which is implemented in an upcoming release.
