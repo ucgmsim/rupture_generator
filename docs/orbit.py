@@ -3,11 +3,12 @@
 Slip is in :mod:`hero`'s bands, the heavy black lines are the rupture front every
 :data:`CONTOUR_S` seconds, and depth is stretched :data:`DEPTH_EXAGGERATION` times so a
 shallow-dipping interface shows its shape. ``--contour``, ``--exaggeration``,
-``--elevation``, ``--coast-margin`` and ``--frames`` change these for a smaller or steeper fault.
-``--surface`` stacks two more views of a curved fault under slip, on the same camera:
-the rake measured on its unrolled sheet, and how far unrolling stretches each triangle
-of the TSurf file it was charted from. Only the fault's own cells are drawn: a
-curved surface's chart leaves the rest of its rectangle unoccupied. An optional
+``--elevation``, ``--coast-margin`` and ``--frames`` change these for a smaller or
+steeper fault. ``--surface`` stacks two more views of a curved fault under slip, on the
+same camera: the rake measured on its unrolled sheet, with arrows along the hanging
+wall's slip, and how far unrolling stretches each triangle of the TSurf file it was
+charted from. Only the fault's own cells are drawn: a curved surface's chart leaves the
+rest of its rectangle unoccupied. An optional
 coastline shapefile, such as Natural Earth's (public domain,
 https://www.naturalearthdata.com), is drawn at sea level within
 :data:`COAST_MARGIN_KM` of the fault. ``just orbit`` draws ``examples/maule.toml``
@@ -57,6 +58,10 @@ RAKE_HALF_RANGE_DEG = 45.0
 """How far either side of the mean rake its bands run."""
 RAKE_BANDS = 9
 """How many rake bands: odd, so one is centred on the mean."""
+ARROWS_ALONG = 22
+"""How many slip arrows fit along the longest side of a fault's chart."""
+ARROW_FILL = 0.85
+"""An arrow's length, as a share of the gap between arrows."""
 STRETCH_LIMIT_PERCENT = 5.0
 """Where the stretch bands end, the most a chart may have over 95% of its area."""
 STRETCH_BANDS = 10
@@ -78,6 +83,48 @@ def _sheet_rake_deg(rupture: SegmentRupture) -> np.ndarray:
     offset = from_strike(np.zeros(rupture.geometry.cells))
     sign = from_strike(np.ones(rupture.geometry.cells)) - offset
     return (rupture.rake_deg - offset) * sign
+
+
+def _slip_arrows(
+    ruptures: list[SegmentRupture], centre: np.ndarray, exaggeration: float
+) -> pv.PolyData:
+    """Arrows of one length along the hanging wall's slip, on a thinned grid of cells,
+    in the meshes' centred frame.
+
+    Each is worked out from the strike, dip and rake an SRF records. Depth's stretch
+    applies to the arrows too, so they lie in the drawn surface.
+    """
+    arrows = pv.PolyData()
+    for rupture in ruptures:
+        geometry = rupture.geometry
+        step = -(-max(geometry.cells) // ARROWS_ALONG)
+        thinned = np.zeros(geometry.cells, bool)
+        thinned[step // 2 :: step, step // 2 :: step] = True
+        shown = thinned & geometry.occupied
+        east, north = geometry.strike[shown].T
+        dip = np.radians(geometry.dip_deg[shown])
+        rake = np.radians(rupture.rake_deg[shown])[:, None]
+        along = np.stack([east, north, np.zeros_like(east)], -1)
+        up_dip = np.stack([-np.cos(dip) * north, np.cos(dip) * east, np.sin(dip)], -1)
+        slip = np.cos(rake) * along + np.sin(rake) * up_dip
+        stretch = np.array([1.0, 1.0, exaggeration])
+        points = pv.PolyData(
+            geometry.centres[shown] * np.array([1.0, 1.0, -exaggeration]) - centre
+        )
+        points["slip"] = slip * stretch
+        points["length"] = np.linalg.norm(points["slip"], axis=1)
+        arrows += points.glyph(
+            orient="slip",
+            scale="length",
+            factor=ARROW_FILL * step * float(np.mean(geometry.spacing_km)),
+            geom=pv.Arrow(
+                start=(-0.5, 0.0, 0.0),
+                tip_length=0.4,
+                tip_radius=0.16,
+                shaft_radius=0.05,
+            ),
+        )
+    return arrows
 
 
 def _stretched(path: str, centre: np.ndarray, exaggeration: float) -> list[pv.PolyData]:
@@ -268,6 +315,11 @@ def main(
             _bands(["#2166ac", "#f4f4f4", "#b2182b"], RAKE_BANDS),
             (mean - RAKE_HALF_RANGE_DEG, mean + RAKE_HALF_RANGE_DEG),
             "Rake (deg)",
+        )
+        plotter.add_mesh(
+            _slip_arrows(list(read_fields(source).values()), centre, exaggeration),
+            color="black",
+            lighting=False,
         )
         plotter.subplot(2, 0)
         blues = _bands(
