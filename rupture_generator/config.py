@@ -12,10 +12,10 @@ The file configures the default models alone. Any other model comes in through t
 library.
 
 A ``[segments.<name>]`` table overrides the global settings on one segment. Its
-``slip``, ``rise``, ``rake``, ``speed`` and ``perturbation`` tables each start from the
-global table and replace the keys they give. A depth profile or a noise list, one key
-of its table, replaces the global one whole. :func:`load` does this merge. A loaded config stores each segment's tables in
-full.
+``slip``, ``rise``, ``rake``, ``speed``, ``perturbation`` and ``roughness`` tables each
+start from the global table and replace the keys they give. A depth profile or a noise
+list, one key of its table, replaces the global one whole. :func:`load` does this merge.
+A loaded config stores each segment's tables in full.
 
 :func:`load` reads and checks a file, and :func:`build` turns it into a
 :class:`Scenario`. :func:`dump` writes a loaded config back out with every default
@@ -75,6 +75,7 @@ from rupture_generator.rupture.models import (
 )
 from rupture_generator.rupture.propagator import JumpModel, likeliest_path, sample_path
 from rupture_generator.rupture.realisation import Hypocentre, Realisation
+from rupture_generator.rupture.roughness import SelfAffineRoughness
 from rupture_generator.rupture.source import (
     GENSLIP_MAI_BEROZA,
     GENSLIP_SUZUKI_2022,
@@ -367,6 +368,13 @@ class Perturbation(CorrelatedPerturbation):
     """
 
     noise: tuple[Family, ...] | None = STATIONARY
+    Config = _Strict
+
+
+@dataclasses.dataclass(frozen=True)
+class Roughness(SelfAffineRoughness):
+    """``[roughness]``: :class:`~rupture_generator.rupture.roughness.SelfAffineRoughness`."""
+
     Config = _Strict
 
 
@@ -757,6 +765,8 @@ class SegmentConfig:
         ``[segments.<name>.speed]``.
     perturbation : Perturbation, optional
         ``[segments.<name>.perturbation]``.
+    roughness : Roughness, optional
+        ``[segments.<name>.roughness]``.
     """
 
     slip: Slip | None = None
@@ -764,6 +774,7 @@ class SegmentConfig:
     rake: Rake | None = None
     speed: Speed | None = None
     perturbation: Perturbation | None = None
+    roughness: Roughness | None = None
     Config = _Strict
 
 
@@ -795,6 +806,8 @@ class RuptureConfig:
         ``[speed]``.
     perturbation : Perturbation
         ``[perturbation]``.
+    roughness : Roughness
+        ``[roughness]``.
     pulse : PulseConfig
         ``[pulse]``.
     segments : dict of str to SegmentConfig
@@ -812,6 +825,7 @@ class RuptureConfig:
     rake: Rake = dataclasses.field(default_factory=Rake)
     speed: Speed = dataclasses.field(default_factory=Speed)
     perturbation: Perturbation = dataclasses.field(default_factory=Perturbation)
+    roughness: Roughness = dataclasses.field(default_factory=Roughness)
     pulse: PulseConfig = dataclasses.field(default_factory=PulseConfig)
     segments: dict[str, SegmentConfig] = dataclasses.field(default_factory=dict)
     Config = _Strict
@@ -1081,7 +1095,7 @@ def _models(
     if unknown:
         raise RuptureGeneratorError(f"segments: {unknown} are not segments")
     shared = RuptureModel(
-        **{key: getattr(config, key) for key in MODELS},
+        **{key: getattr(config, key) for key in ("roughness", *MODELS)},
         pulse=PulseSettings(dt_s=config.pulse.dt_s, beta=config.pulse.beta),
     )
     if not config.segments:
@@ -1090,7 +1104,9 @@ def _models(
     for name in realisation:
         segment = config.segments.get(name, SegmentConfig())
         given = {
-            key: value for key in MODELS if (value := getattr(segment, key)) is not None
+            key: value
+            for key in ("roughness", *MODELS)
+            if (value := getattr(segment, key)) is not None
         }
         models[name] = dataclasses.replace(shared, **given)
     return models

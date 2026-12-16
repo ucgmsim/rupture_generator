@@ -37,13 +37,21 @@ A position on the fault lies within half a diagonal of its own cell's centre, so
 half diagonal admits every point of the fault at any spacing, and the kilometre past it
 admits a position just beyond the fault's outline."""
 
-VERTICAL_TOLERANCE = 1e-8
-"""How near vertical, as ``|cos(dip)|``, or horizontal, as ``sin(dip)``, a cell's
-normal leaves its strike to the cell's ``j`` edge.
+LEVEL_TOLERANCE = 1e-8
+"""How near level, as ``sin(dip)``, a cell's normal leaves its strike to the cell's
+``j`` edge.
 
 Projected positions reach 1e4 km, where double precision rounds to 2e-12 km, so a 10 m
 cell's normal can tilt by about 2e-10 from rounding alone. The tolerance is fifty times
 that, 6e-7 degrees."""
+
+VERTICAL_TOLERANCE = 1e-3
+"""How near vertical, as ``|cos(dip)|``, a chart's mean normal leaves its hanging wall
+to the ``j`` axis: 0.06 degrees.
+
+It's wider than rounding so that a vertical fault whose surface isn't flat, and whose mean
+normal then tilts a little either way, hangs on the same side as a plane. Bent vertical
+traces roughened at twice the Broadband Platform's amplitude tilt by 2e-4 at most."""
 
 
 def bordering(mask: np.ndarray, axes: tuple[int, ...]) -> np.ndarray:
@@ -195,6 +203,40 @@ class Geometry:
         return np.cross(p[1:, 1:] - p[:-1, :-1], p[1:, :-1] - p[:-1, 1:])
 
     @functools.cached_property
+    def node_normals(self) -> NodeArray:
+        """NodeArray: Node unit normals, ``(n_i+1, n_j+1, 3)``.
+
+        Each is the sum of ``AC x BD`` over its fault cells, which weights a cell by
+        its area. A node that borders no fault cell has no normal and reads as zero.
+        """
+        cells = np.where(self.occupied[..., None], self._diagonal_normals, 0.0)
+        padded = np.pad(cells, ((1, 1), (1, 1), (0, 0)))
+        normal = padded[:-1, :-1] + padded[:-1, 1:] + padded[1:, :-1] + padded[1:, 1:]
+        length = np.linalg.norm(normal, axis=-1, keepdims=True)
+        return np.divide(normal, length, out=np.zeros_like(normal), where=length > 0)
+
+    @functools.cached_property
+    def _j_steps(self) -> NodeArray:
+        """NodeArray: Each cell's step along ``j``, the sum of its two ``j`` edges."""
+        p = self.nodes
+        return p[:-1, 1:] - p[:-1, :-1] + p[1:, 1:] - p[1:, :-1]
+
+    @functools.cached_property
+    def _hanging_side(self) -> float:
+        """float: 1 if ``AC x BD`` points into the hanging wall, or -1.
+
+        One side of the whole sheet hangs. It's the side that faces up on average, or
+        the one to the right of the ``j`` axis on a vertical fault.
+        """
+        fault = self.occupied
+        normal = np.sum(self._diagonal_normals[fault], axis=0)
+        if abs(normal[2]) > VERTICAL_TOLERANCE * np.linalg.norm(normal):
+            return -1.0 if normal[2] > 0.0 else 1.0
+        normals, steps = self._diagonal_normals[fault], self._j_steps[fault]
+        toward_right = np.sum(normals[:, 0] * steps[:, 1] - normals[:, 1] * steps[:, 0])
+        return -1.0 if toward_right < 0.0 else 1.0
+
+    @functools.cached_property
     def areas_km2(self) -> CellArray:
         """CellArray: Cell areas in square kilometres, ``(n_i, n_j)``.
 
@@ -206,64 +248,50 @@ class Geometry:
 
     @functools.cached_property
     def dip_deg(self) -> CellArray:
-        """CellArray: Cell dips from horizontal in degrees, 0 for a degenerate cell."""
-        normal = self._diagonal_normals
-        length = np.linalg.norm(normal, axis=-1)
-        cosine = np.divide(
-            np.abs(normal[..., 2]), length, out=np.ones_like(length), where=length > 0
-        )
-        return np.degrees(np.arccos(np.clip(cosine, 0.0, 1.0)))
+        """CellArray: Cell dips in degrees, in ``[0, 180]``.
+
+        A dip is the angle of the hanging wall's normal from straight up. It passes 90
+        where the sheet passes vertical, and reads 0 for a degenerate cell.
+        """
+        up = -self._hanging_side * self._diagonal_normals[..., 2]
+        length = 2.0 * self.areas_km2
+        cosine = np.divide(up, length, out=np.ones_like(length), where=length > 0)
+        return np.degrees(np.arccos(np.clip(cosine, -1.0, 1.0)))
 
     @functools.cached_property
     def strike(self) -> np.ndarray:
         """np.ndarray: Unit horizontal vectors, ``(n_i, n_j, 2)``, along each strike.
 
         Each is east and north in the projected CRS. It's the horizontal direction in
-        the plane the cell's diagonals span, oriented so the fault dips to its right.
-        Where that plane lies within :data:`VERTICAL_TOLERANCE` of vertical,
-        which dips to neither side, or of horizontal, which has no strike line, the
-        vector follows the horizontal part of the cell's ``j`` edges instead. A cell
-        with neither reads as east, ``(1, 0)``, as :attr:`dip_deg` reads 0 for a
-        degenerate cell.
+        the plane the cell's diagonals span, with the hanging wall's normal leaning to
+        its right. The fault then dips to its right, and goes on facing that way where
+        the sheet passes vertical. Where the plane lies within :data:`LEVEL_TOLERANCE`
+        of level, which has no strike line, the vector follows the horizontal part of
+        the cell's ``j`` edges instead. A cell with neither reads as east, ``(1, 0)``,
+        as :attr:`dip_deg` reads 0 for a degenerate cell.
         """
-        normal = self._diagonal_normals
-        tolerance = VERTICAL_TOLERANCE * 2.0 * self.areas_km2
-        # With depth positive down, an upward normal's horizontal part points down dip;
-        # a quarter turn anticlockwise of the dip direction is the strike.
-        direction = np.sign(normal[..., 2:]) * np.stack(
-            [normal[..., 1], -normal[..., 0]], -1
+        normal = self._hanging_side * self._diagonal_normals
+        direction = np.stack([-normal[..., 1], normal[..., 0]], -1)
+        level = np.hypot(direction[..., 0], direction[..., 1]) <= (
+            LEVEL_TOLERANCE * 2.0 * self.areas_km2
         )
-        undecided = (np.abs(normal[..., 2]) <= tolerance) | (
-            np.hypot(direction[..., 0], direction[..., 1]) <= tolerance
-        )
-        i, j = np.nonzero(undecided)
-        p = self.nodes[..., :2]
-        direction[i, j] = p[i, j + 1] - p[i, j] + p[i + 1, j + 1] - p[i + 1, j]
+        direction[level] = self._j_steps[level][:, :2]
         size = np.linalg.norm(direction, axis=-1, keepdims=True)
         east = np.broadcast_to([1.0, 0.0], direction.shape)
         return np.divide(direction, size, out=east.copy(), where=size > 0)
 
-    def _sheet_axes(self) -> tuple[CellArray, CellArray]:
-        """Each cell's sign and offset in ``from_strike = offset_deg + sign * on_sheet``."""
-        p = self.nodes
-        axis = p[:-1, 1:] - p[:-1, :-1] + p[1:, 1:] - p[1:, :-1]
-        normal = self._diagonal_normals
+    @functools.cached_property
+    def _sheet_offset_deg(self) -> CellArray:
+        """CellArray: The ``j`` axis's angle from each cell's strike, in its plane."""
+        axis = self._hanging_side * self._j_steps
         east, north = self.strike[..., 0], self.strike[..., 1]
         dip = np.radians(self.dip_deg)
-        # Whether the chart's normal points into strike's hanging wall: up, and to the
-        # right of strike.
-        side = np.where(
-            normal[..., 0] * north - normal[..., 1] * east < normal[..., 2], -1.0, 1.0
-        )
-        sheet = -1.0 if np.sum(side * self.areas_km2, where=self.occupied) < 0 else 1.0
         along = axis[..., 0] * east + axis[..., 1] * north
         up_dip = (
             np.cos(dip) * (axis[..., 1] * east - axis[..., 0] * north)
             - np.sin(dip) * axis[..., 2]
         )
-        offset_deg = np.degrees(np.arctan2(sheet * up_dip, sheet * along))
-        sign = side * sheet
-        return sign, offset_deg + np.where(sign < 0.0, 180.0, 0.0)
+        return np.degrees(np.arctan2(up_dip, along))
 
     def rake_from_strike(self, rake_deg: CellArray) -> CellArray:
         """Turn rakes measured on the sheet into rakes from each cell's own strike.
@@ -276,10 +304,7 @@ class Geometry:
         either way.
 
         On a plane the two rakes are the same. Elsewhere they differ by the angle from
-        the cell's strike to the ``j`` axis, in the cell's plane. Where the sheet passes
-        vertical, strike's hanging wall is the sheet's footwall, which slips the
-        opposite way, so the rake there comes out mirrored too. The sheet's hanging wall
-        is the one that strike gives most of its area.
+        the cell's strike to the ``j`` axis, in the cell's plane.
 
         Parameters
         ----------
@@ -291,8 +316,7 @@ class Geometry:
         CellArray
             Rakes from :attr:`strike` in degrees, which aren't wrapped.
         """
-        sign, offset_deg = self._sheet_axes()
-        return offset_deg + sign * rake_deg
+        return rake_deg + self._sheet_offset_deg
 
     def rake_on_sheet(self, rake_deg: CellArray) -> CellArray:
         """Turn rakes from each cell's own strike into rakes measured on the sheet.
@@ -310,8 +334,7 @@ class Geometry:
         CellArray
             Rakes on the sheet in degrees, which aren't wrapped.
         """
-        sign, offset_deg = self._sheet_axes()
-        return sign * (rake_deg - offset_deg)
+        return rake_deg - self._sheet_offset_deg
 
     @functools.cached_property
     def spacing_km(self) -> tuple[float, float]:

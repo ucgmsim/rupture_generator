@@ -392,17 +392,19 @@ def test_slip_follows_the_sheet_over_a_flat_that_dips_back(rake_deg, reverse):
 
 
 @pytest.mark.parametrize("rake_deg", [0.0, 35.0, 90.0, 180.0])
-def test_past_vertical_the_hanging_wall_is_the_sheets_other_side(rake_deg):
+def test_past_vertical_the_same_side_of_the_sheet_hangs(rake_deg):
     chart = _profile(np.array([80.0, 85.0, 95.0]))
+    np.testing.assert_allclose(chart.dip_deg[:, 0], [80.0, 85.0, 95.0], atol=1e-9)
+    np.testing.assert_allclose(chart.strike, np.tile(chart.strike[0, 0], (3, 3, 1)))
     slip = slip_vectors(chart, rake_deg)
     dip, rake = np.radians(95.0), np.radians(rake_deg)
     sheet = [-np.sin(rake) * np.cos(dip), np.cos(rake), np.sin(rake) * np.sin(dip)]
-    np.testing.assert_allclose(slip[2], np.tile(np.negative(sheet), (3, 1)), atol=1e-9)
+    np.testing.assert_allclose(slip[2], np.tile(sheet, (3, 1)), atol=1e-9)
 
 
 @given(st.floats(-180.0, 180.0))
 def test_the_sheets_rake_comes_back_from_strikes(rake_deg):
-    # A flat that dips back turns strike round, and passing vertical mirrors the rake.
+    # A flat that dips back turns strike round.
     for dips_deg in ([55.0, 0.0, -5.0, 35.0], [80.0, 85.0, 95.0]):
         chart = _profile(np.array(dips_deg))
         rakes = np.full(chart.cells, rake_deg)

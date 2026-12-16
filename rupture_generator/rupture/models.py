@@ -42,6 +42,7 @@ from rupture_generator.rupture.medium import (
     ramp_field,
     rigidity_pa,
 )
+from rupture_generator.rupture.roughness import RoughnessModel, SelfAffineRoughness
 from rupture_generator.rupture.source import (
     GENSLIP_MAI_BEROZA,
     GENSLIP_SUZUKI_2022,
@@ -461,6 +462,8 @@ def geometric_correction(geometry: Geometry, rake_deg: float) -> float:
         The correction.
     """
     dip_deg = float(np.mean(geometry.dip_deg[geometry.occupied]))
+    # A sheet that passes vertical may average past 90.
+    dip_deg = min(dip_deg, 180.0 - dip_deg)
     if dip_deg <= DIP_PLATEAU_DEG:
         dip_factor = 1.0
     else:
@@ -1180,6 +1183,9 @@ class RuptureModel:
         The front's speed.
     perturbation : PerturbationModel
         The onset displacement off the coherent front.
+    roughness : RoughnessModel
+        The rough fault, which :func:`~rupture_generator.rupture.generator.generate`
+        makes before the other models draw on it.
     pulse : PulseSettings
         The slip-rate pulse's sampling and shape.
     """
@@ -1191,13 +1197,17 @@ class RuptureModel:
     perturbation: PerturbationModel = dataclasses.field(
         default_factory=CorrelatedPerturbation
     )
+    roughness: RoughnessModel = dataclasses.field(default_factory=SelfAffineRoughness)
     pulse: PulseSettings = dataclasses.field(default_factory=PulseSettings)
 
 
 MODELS = tuple(
-    field.name for field in dataclasses.fields(RuptureModel) if field.name != "pulse"
+    field.name
+    for field in dataclasses.fields(RuptureModel)
+    if field.name not in ("roughness", "pulse")
 )
 """The models' names, in the order a segment draws them and spawns their generators.
 
-The pulse shapes the slip rates and draws nothing, so it is no model.
+Roughness draws the fault before any of them, from a stream of its own. The pulse shapes
+the slip rates and draws nothing, so it is no model.
 """
