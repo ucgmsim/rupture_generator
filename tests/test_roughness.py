@@ -183,9 +183,9 @@ def context(scenario):
     )
 
 
-def _offset_km(context, **settings):
-    settings = {"amplitude_ratio": 0.005} | settings
-    drawn = SelfAffineRoughness(**settings)(context, np.random.default_rng(7))
+def _offset_km(context, amplitude_ratio=0.005, **settings):
+    model = SelfAffineRoughness(amplitude_ratio=amplitude_ratio, **settings)
+    drawn = model(context, np.random.default_rng(7))
     return np.sum(drawn.values * context.geometry.node_normals, axis=-1), drawn
 
 
