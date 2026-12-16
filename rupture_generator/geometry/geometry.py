@@ -6,10 +6,6 @@ planes laid side by side along strike, each sharing its junction column of nodes
 the next, so the chart is one continuous grid. Its ``occupied`` mask says which cells
 are fault. The spacing and the cell a position names come from occupied cells only,
 so nodes off the fault need only be finite.
-
-A rough fault is a chart with its nodes moved (:meth:`Geometry.displaced`). Its cells'
-centres, areas, strikes, dips and rakes are the rough surface's own, and its positions
-along strike and down dip are still measured on the smooth chart.
 """
 
 import dataclasses
@@ -41,13 +37,21 @@ A position on the fault lies within half a diagonal of its own cell's centre, so
 half diagonal admits every point of the fault at any spacing, and the kilometre past it
 admits a position just beyond the fault's outline."""
 
-VERTICAL_TOLERANCE = 1e-8
-"""How near vertical, as ``|cos(dip)|``, or horizontal, as ``sin(dip)``, a cell's
-normal leaves its strike to the cell's ``j`` edge.
+LEVEL_TOLERANCE = 1e-8
+"""How near level, as ``sin(dip)``, a cell's normal leaves its strike to the cell's
+``j`` edge.
 
 Projected positions reach 1e4 km, where double precision rounds to 2e-12 km, so a 10 m
 cell's normal can tilt by about 2e-10 from rounding alone. The tolerance is fifty times
 that, 6e-7 degrees."""
+
+VERTICAL_TOLERANCE = 1e-3
+"""How near vertical, as ``|cos(dip)|``, a chart's mean normal leaves its hanging wall
+to the ``j`` axis: 0.06 degrees.
+
+It's wider than rounding so that a vertical fault whose surface isn't flat, and whose mean
+normal then tilts a little either way, hangs on the same side as a plane. Bent vertical
+traces roughened at twice the Broadband Platform's amplitude tilt by 2e-4 at most."""
 
 
 def bordering(mask: np.ndarray, axes: tuple[int, ...]) -> np.ndarray:
@@ -122,14 +126,11 @@ class Geometry:
     plane_cells : tuple of int
         How many cell columns each plane has, in trace order. Each plane writes as
         its own SRF plane.
-    displaced_from : Geometry or None
-        For a rough fault, the smooth chart its nodes moved from.
     """
 
     nodes: NodeArray
     occupied: CellMask
     plane_cells: tuple[int, ...]
-    displaced_from: "Geometry | None" = None
 
     def __post_init__(self) -> None:
         """Check the shapes agree."""
@@ -168,11 +169,6 @@ class Geometry:
     def cells(self) -> tuple[int, int]:
         """tuple[int, int]: Cell counts down dip and along strike, ``(n_i, n_j)``."""
         return (self.nodes.shape[0] - 1, sum(self.plane_cells))
-
-    @property
-    def chart(self) -> "Geometry":
-        """Geometry: The smooth chart, which is this one unless it was displaced."""
-        return self if self.displaced_from is None else self.displaced_from
 
     @property
     def planes(self) -> int:
@@ -219,22 +215,26 @@ class Geometry:
         length = np.linalg.norm(normal, axis=-1, keepdims=True)
         return np.divide(normal, length, out=np.zeros_like(normal), where=length > 0)
 
-    def displaced(self, displacement_km: NodeArray) -> "Geometry":
-        """Move every node by its own displacement, to make a rough fault of a chart.
+    @functools.cached_property
+    def _j_steps(self) -> NodeArray:
+        """NodeArray: Each cell's step along ``j``, the sum of its two ``j`` edges."""
+        p = self.nodes
+        return p[:-1, 1:] - p[:-1, :-1] + p[1:, 1:] - p[1:, :-1]
 
-        Parameters
-        ----------
-        displacement_km : NodeArray
-            Each node's displacement, ``(n_i+1, n_j+1, 3)``, in kilometres.
+    @functools.cached_property
+    def _hanging_side(self) -> float:
+        """float: 1 if ``AC x BD`` points into the hanging wall, or -1.
 
-        Returns
-        -------
-        Geometry
-            The moved chart, which keeps this one as its :attr:`chart`.
+        One side of the whole sheet hangs. It's the side that faces up on average, or
+        the one to the right of the ``j`` axis on a vertical fault.
         """
-        return dataclasses.replace(
-            self, nodes=self.nodes + displacement_km, displaced_from=self.chart
-        )
+        fault = self.occupied
+        normal = np.sum(self._diagonal_normals[fault], axis=0)
+        if abs(normal[2]) > VERTICAL_TOLERANCE * np.linalg.norm(normal):
+            return -1.0 if normal[2] > 0.0 else 1.0
+        normals, steps = self._diagonal_normals[fault], self._j_steps[fault]
+        toward_right = np.sum(normals[:, 0] * steps[:, 1] - normals[:, 1] * steps[:, 0])
+        return -1.0 if toward_right < 0.0 else 1.0
 
     @functools.cached_property
     def areas_km2(self) -> CellArray:
@@ -248,100 +248,50 @@ class Geometry:
 
     @functools.cached_property
     def dip_deg(self) -> CellArray:
-        """CellArray: Cell dips from horizontal in degrees, 0 for a degenerate cell.
+        """CellArray: Cell dips in degrees, in ``[0, 180]``.
 
-        On a rough fault a cell tipped past vertical dips at more than 90 degrees, and
-        one tipped past level at less than 0, as in genslip, so that :attr:`strike`
-        needn't turn round.
+        A dip is the angle of the hanging wall's normal from straight up. It passes 90
+        where the sheet passes vertical, and reads 0 for a degenerate cell.
         """
-        if self.displaced_from is not None:
-            return self._rough_orientation[1]
-        normal = self._diagonal_normals
-        length = np.linalg.norm(normal, axis=-1)
-        cosine = np.divide(
-            np.abs(normal[..., 2]), length, out=np.ones_like(length), where=length > 0
-        )
-        return np.degrees(np.arccos(np.clip(cosine, 0.0, 1.0)))
+        up = -self._hanging_side * self._diagonal_normals[..., 2]
+        length = 2.0 * self.areas_km2
+        cosine = np.divide(up, length, out=np.ones_like(length), where=length > 0)
+        return np.degrees(np.arccos(np.clip(cosine, -1.0, 1.0)))
 
     @functools.cached_property
     def strike(self) -> np.ndarray:
         """np.ndarray: Unit horizontal vectors, ``(n_i, n_j, 2)``, along each strike.
 
         Each is east and north in the projected CRS. It's the horizontal direction in
-        the plane the cell's diagonals span, oriented so the fault dips to its right.
-        Where that plane lies within :data:`VERTICAL_TOLERANCE` of vertical,
-        which dips to neither side, or of horizontal, which has no strike line, the
-        vector follows the horizontal part of the cell's ``j`` edges instead. A cell
-        with neither reads as east, ``(1, 0)``, as :attr:`dip_deg` reads 0 for a
-        degenerate cell.
-
-        A rough fault's cells take the side their smooth chart's do. Roughness tips
-        about half of a vertical fault's cells each way, and strikes that followed them
-        would turn by 180 degrees from cell to cell.
+        the plane the cell's diagonals span, with the hanging wall's normal leaning to
+        its right. The fault then dips to its right, and goes on facing that way where
+        the sheet passes vertical. Where the plane lies within :data:`LEVEL_TOLERANCE`
+        of level, which has no strike line, the vector follows the horizontal part of
+        the cell's ``j`` edges instead. A cell with neither reads as east, ``(1, 0)``,
+        as :attr:`dip_deg` reads 0 for a degenerate cell.
         """
-        if self.displaced_from is not None:
-            return self._rough_orientation[0]
-        normal = self._diagonal_normals
-        tolerance = VERTICAL_TOLERANCE * 2.0 * self.areas_km2
-        # With depth positive down, an upward normal's horizontal part points down dip;
-        # a quarter turn anticlockwise of the dip direction is the strike.
-        direction = np.sign(normal[..., 2:]) * np.stack(
-            [normal[..., 1], -normal[..., 0]], -1
+        normal = self._hanging_side * self._diagonal_normals
+        direction = np.stack([-normal[..., 1], normal[..., 0]], -1)
+        level = np.hypot(direction[..., 0], direction[..., 1]) <= (
+            LEVEL_TOLERANCE * 2.0 * self.areas_km2
         )
-        undecided = (np.abs(normal[..., 2]) <= tolerance) | (
-            np.hypot(direction[..., 0], direction[..., 1]) <= tolerance
-        )
-        i, j = np.nonzero(undecided)
-        p = self.nodes[..., :2]
-        direction[i, j] = p[i, j + 1] - p[i, j] + p[i + 1, j + 1] - p[i + 1, j]
+        direction[level] = self._j_steps[level][:, :2]
         size = np.linalg.norm(direction, axis=-1, keepdims=True)
         east = np.broadcast_to([1.0, 0.0], direction.shape)
         return np.divide(direction, size, out=east.copy(), where=size > 0)
 
     @functools.cached_property
-    def _side(self) -> CellArray:
-        """CellArray: 1 where ``AC x BD`` points into strike's hanging wall, or -1.
-
-        The hanging wall is up, and to the right of strike on a vertical cell.
-        """
-        normal, strike = self._diagonal_normals, self.strike
-        toward_right = normal[..., 0] * strike[..., 1] - normal[..., 1] * strike[..., 0]
-        return np.where(toward_right < normal[..., 2], -1.0, 1.0)
-
-    @functools.cached_property
-    def _rough_orientation(self) -> tuple[np.ndarray, CellArray]:
-        """Each cell's strike and dip, the hanging wall on the side its chart has it."""
-        chart = self.chart
-        right = np.stack([chart.strike[..., 1], -chart.strike[..., 0]], axis=-1)
-        normal = chart._side[..., None] * self._diagonal_normals
-        past_level = np.where(np.sum(normal[..., :2] * right, axis=-1) < 0.0, -1.0, 1.0)
-        across = past_level[..., None] * normal[..., :2]
-        size = np.linalg.norm(across, axis=-1)
-        strike = np.divide(
-            np.stack([-across[..., 1], across[..., 0]], axis=-1),
-            size[..., None],
-            out=chart.strike.copy(),
-            where=(size > VERTICAL_TOLERANCE * 2.0 * self.areas_km2)[..., None],
-        )
-        return strike, past_level * np.degrees(np.arctan2(size, -normal[..., 2]))
-
-    def _sheet_axes(self) -> tuple[CellArray, CellArray]:
-        """Each cell's sign and offset in ``from_strike = offset_deg + sign * on_sheet``."""
-        p = self.nodes
-        axis = p[:-1, 1:] - p[:-1, :-1] + p[1:, 1:] - p[1:, :-1]
+    def _sheet_offset_deg(self) -> CellArray:
+        """CellArray: The ``j`` axis's angle from each cell's strike, in its plane."""
+        axis = self._hanging_side * self._j_steps
         east, north = self.strike[..., 0], self.strike[..., 1]
         dip = np.radians(self.dip_deg)
-        side = self.chart._side
-        hanging = np.sum(side * self.chart.areas_km2, where=self.occupied)
-        sheet = -1.0 if hanging < 0 else 1.0
         along = axis[..., 0] * east + axis[..., 1] * north
         up_dip = (
             np.cos(dip) * (axis[..., 1] * east - axis[..., 0] * north)
             - np.sin(dip) * axis[..., 2]
         )
-        offset_deg = np.degrees(np.arctan2(sheet * up_dip, sheet * along))
-        sign = side * sheet
-        return sign, offset_deg + np.where(sign < 0.0, 180.0, 0.0)
+        return np.degrees(np.arctan2(up_dip, along))
 
     def rake_from_strike(self, rake_deg: CellArray) -> CellArray:
         """Turn rakes measured on the sheet into rakes from each cell's own strike.
@@ -354,10 +304,7 @@ class Geometry:
         either way.
 
         On a plane the two rakes are the same. Elsewhere they differ by the angle from
-        the cell's strike to the ``j`` axis, in the cell's plane. Where the sheet passes
-        vertical, strike's hanging wall is the sheet's footwall, which slips the
-        opposite way, so the rake there comes out mirrored too. The sheet's hanging wall
-        is the one that strike gives most of its area.
+        the cell's strike to the ``j`` axis, in the cell's plane.
 
         Parameters
         ----------
@@ -369,8 +316,7 @@ class Geometry:
         CellArray
             Rakes from :attr:`strike` in degrees, which aren't wrapped.
         """
-        sign, offset_deg = self._sheet_axes()
-        return offset_deg + sign * rake_deg
+        return rake_deg + self._sheet_offset_deg
 
     def rake_on_sheet(self, rake_deg: CellArray) -> CellArray:
         """Turn rakes from each cell's own strike into rakes measured on the sheet.
@@ -388,8 +334,7 @@ class Geometry:
         CellArray
             Rakes on the sheet in degrees, which aren't wrapped.
         """
-        sign, offset_deg = self._sheet_axes()
-        return sign * (rake_deg - offset_deg)
+        return rake_deg - self._sheet_offset_deg
 
     @functools.cached_property
     def spacing_km(self) -> tuple[float, float]:
@@ -422,16 +367,15 @@ class Geometry:
         """np.ndarray: Distance along strike of each top-edge cell boundary, in km.
 
         Shaped ``(n_j+1,)``. With :attr:`dip_arc_km` it lets a hypocentre be two
-        lengths rather than two indices. A rough fault measures both on its smooth
-        chart, so a hypocentre names the same cell whatever the roughness.
+        lengths rather than two indices.
         """
-        steps = np.linalg.norm(np.diff(self.chart.nodes[0], axis=0), axis=-1)
+        steps = np.linalg.norm(np.diff(self.nodes[0], axis=0), axis=-1)
         return np.concatenate([[0.0], np.cumsum(steps)])
 
     @functools.cached_property
     def dip_arc_km(self) -> np.ndarray:
         """np.ndarray: Distance down dip of each ``j = 0`` edge node row, in km."""
-        steps = np.linalg.norm(np.diff(self.chart.nodes[:, 0], axis=0), axis=-1)
+        steps = np.linalg.norm(np.diff(self.nodes[:, 0], axis=0), axis=-1)
         return np.concatenate([[0.0], np.cumsum(steps)])
 
     def cell_at(self, strike_km: float, dip_km: float) -> tuple[int, int]:

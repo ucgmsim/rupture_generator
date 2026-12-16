@@ -2,7 +2,7 @@
 
 A rough fault is a curved fault. :func:`~rupture_generator.rupture.generator.generate`
 roughens every segment before it draws anything, and then draws on the rough fault as on
-any curved one. It doesn't flatten the rough surface again: the moved grid is already a
+any curved one. Nothing after that knows it's rough. It doesn't flatten the rough surface again: the moved grid is already a
 sheet of it. At :class:`SelfAffineRoughness`'s Broadband Platform settings, on a 15 by
 40 km fault in 100 m cells, the grid is within 1.4% of the surface's lengths over 95% of
 its triangles, against the 5% a curved fault's sheet may have.
@@ -36,7 +36,7 @@ class RoughnessModel(Protocol):
         Returns
         -------
         Geometry
-            The rough fault, from :meth:`Geometry.displaced`, or ``chart`` itself.
+            The rough fault, with the chart's cells and planes, or ``chart`` itself.
         """
         ...
 
@@ -52,12 +52,21 @@ def _node_sampler(chart: Geometry, hurst: float, length_km: float) -> Sampler:
     )
 
 
-def _detrended(surface: np.ndarray, fault: np.ndarray) -> np.ndarray:
-    """A node field less the plane in ``(i, j)`` that fits it best on the fault."""
+def _levelled(surface: np.ndarray, occupied: np.ndarray) -> np.ndarray:
+    """A node field less its mean, and its mean slope each way, over the fault's cells.
+
+    The rough fault's mean normal is then the chart's. A vertical fault stays vertical on
+    average, and which side of it hangs doesn't depend on the draw.
+    """
+    down = np.diff(surface, axis=0)
+    along = np.diff(surface, axis=1)
     i, j = np.indices(surface.shape)
-    design = np.stack([np.ones_like(surface), i, j], axis=-1)
-    plane, *_ = np.linalg.lstsq(design[fault], surface[fault])
-    return surface - design @ plane
+    level = (
+        surface
+        - i * np.mean(0.5 * (down[:, :-1] + down[:, 1:])[occupied])
+        - j * np.mean(0.5 * (along[:-1] + along[1:])[occupied])
+    )
+    return level - np.mean(level[bordering(occupied, (0, 1))])
 
 
 @dataclasses.dataclass(frozen=True)
@@ -74,8 +83,8 @@ class SelfAffineRoughness:
     ``alpha_rough=0.005``, ``lambda_max=25`` and genslip's ``H = 1``. The grid is the
     short-wavelength edge.
 
-    The model removes the height's least-squares plane, so the chart is the plane
-    the rough fault scatters about and roughness turns no segment as a whole. Each
+    The model removes the height's mean and mean slope, so roughness neither shifts nor
+    turns a segment as a whole. Each
     node moves by the height along its normal, or with ``keep_depth`` horizontally by
     as much as makes the same height along the normal, which keeps every node at its
     chart depth. That takes ``1 / sin(dip)`` of the height, too much for a shallow
@@ -139,7 +148,7 @@ class SelfAffineRoughness:
         height_km = (
             self.amplitude_ratio
             * self.maximum_wavelength_km
-            * _detrended(surface, fault)
+            * _levelled(surface, chart.occupied)
         )
         direction = normal = chart.node_normals
         if self.keep_depth:
@@ -152,7 +161,9 @@ class SelfAffineRoughness:
             direction = np.divide(
                 level, reach, out=np.zeros_like(level), where=reach > 0.0
             )
-        return chart.displaced(height_km[..., None] * direction)
+        return dataclasses.replace(
+            chart, nodes=chart.nodes + height_km[..., None] * direction
+        )
 
 
 __all__ = ["RoughnessModel", "SelfAffineRoughness"]

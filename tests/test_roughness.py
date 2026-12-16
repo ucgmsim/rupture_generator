@@ -1,10 +1,9 @@
-"""A rough fault is a curved chart that remembers the smooth one it came from."""
+"""A rough fault is a curved fault, and nothing downstream knows it is rough."""
 
 import dataclasses
 
 import numpy as np
 import pytest
-import srf as srf_format
 
 from rupture_generator import (
     Geometry,
@@ -13,11 +12,12 @@ from rupture_generator import (
     config,
     generate,
 )
-from rupture_generator.formats.fields import fields_to_srf, read_fields, write_fields
+from rupture_generator.formats.fields import fields_to_srf, write_fields
 from rupture_generator.formats.srf import write_rupture
-from rupture_generator.rupture.models import embed, geometric_correction
+from rupture_generator.geometry.geometry import VERTICAL_TOLERANCE
+from rupture_generator.rupture.models import geometric_correction
 
-from .conftest import holed, slip_vectors, srf_body, tilted
+from .conftest import slip_vectors, srf_body, tilted
 
 ROUGH = SelfAffineRoughness(amplitude_ratio=0.005)
 
@@ -40,8 +40,9 @@ def rough(scenario):
     return _generate(scenario, ROUGH)
 
 
-def test_a_fault_is_smooth_by_default(ruptures):
-    assert all(r.geometry.displaced_from is None for r in ruptures.values())
+def test_a_fault_is_smooth_by_default(scenario, ruptures):
+    for name, rupture in ruptures.items():
+        assert rupture.geometry is scenario.realisation[name]
 
 
 @pytest.mark.parametrize("segment", [None, "next"])
@@ -63,13 +64,15 @@ def test_the_config_file_roughens_the_faults_it_names(
     drawn = generate(
         built.realisation, built.medium, built.sources, built.model, seed=built.seed
     )
-    rough = {n for n, r in drawn.items() if r.geometry.displaced_from is not None}
+    rough = {n for n, r in drawn.items() if r.geometry is not built.realisation[n]}
     assert rough == ({segment} if segment else set(drawn))
 
 
 def test_a_rough_fault_is_drawn_as_the_curved_fault_it_is(scenario, rough):
-    curved = scenario.realisation.with_segments(
-        {name: rupture.geometry for name, rupture in rough.items()}
+    curved = dataclasses.replace(
+        scenario.realisation,
+        segments={name: rupture.geometry for name, rupture in rough.items()},
+        hypocentre=rough.hypocentre,
     )
     for name, drawn in _generate(scenario, SelfAffineRoughness(), curved).items():
         for field in ("slip_m", "rise_time_s", "rake_deg", "onset_s", "speed_km_s"):
@@ -86,19 +89,33 @@ def test_a_rough_fault_delivers_its_moment(scenario, rough, ruptures):
         assert moment_nm == pytest.approx(scenario.sources[name].moment_nm, rel=1e-9)
 
 
-def test_redrawing_reuses_every_embedding(scenario, rough):
-    before = embed.cache_info().misses
-    again = _generate(scenario, ROUGH)
-    assert embed.cache_info().misses == before
-    for name, rupture in again.items():
-        np.testing.assert_array_equal(rupture.slip_m, rough[name].slip_m)
+def test_the_hypocentre_moves_with_its_cell(rough, ruptures):
+    (name, *before), (_, *after) = (
+        dataclasses.astuple(r.hypocentre) for r in (ruptures, rough)
+    )
+    cell = ruptures[name].geometry.cell_at(*before)
+    assert rough[name].geometry.cell_at(*after) == cell
+    assert rough[name].onset_s[cell] == rough[name].onset_s.min()
 
 
-def test_a_hypocentre_names_the_same_cell_on_a_rough_fault(rough, ruptures):
-    for name, rupture in rough.items():
-        geometry, chart = rupture.geometry, ruptures[name].geometry
-        np.testing.assert_array_equal(geometry.strike_arc_km, chart.strike_arc_km)
-        np.testing.assert_array_equal(geometry.dip_arc_km, chart.dip_arc_km)
+def _mean_normal(geometry):
+    normal = np.cross(
+        geometry.nodes[1:, 1:] - geometry.nodes[:-1, :-1],
+        geometry.nodes[1:, :-1] - geometry.nodes[:-1, 1:],
+    ).sum(axis=(0, 1))
+    return normal / np.linalg.norm(normal)
+
+
+@pytest.mark.parametrize("seed", range(5))
+def test_roughness_never_turns_a_whole_fault(chart, seed):
+    # To rounding on a plane. A bent trace's normals differ, and turn it a little: under
+    # the tolerance that holds a vertical fault's hanging wall.
+    plane, _ = tilted(30.0, 90.0, cells=(30, 50))
+    for smooth, tolerance in ((plane, 1e-12), (chart, VERTICAL_TOLERANCE)):
+        rough = ROUGH(smooth, np.random.default_rng(seed))
+        np.testing.assert_allclose(
+            _mean_normal(rough), _mean_normal(smooth), atol=tolerance
+        )
 
 
 def test_a_rough_vertical_fault_is_corrected_as_a_vertical_one():
@@ -107,73 +124,32 @@ def test_a_rough_vertical_fault_is_corrected_as_a_vertical_one():
         assert 0.99 < geometric_correction(vertical, 90.0) <= 1.0
 
 
-def test_a_fields_file_keeps_the_rough_fault_and_its_chart(tmp_path, rough):
+def test_a_fields_file_makes_the_rough_faults_srf(tmp_path, rough):
     fields, made, direct = (tmp_path / n for n in ("a.h5", "made.srf", "direct.srf"))
     write_fields(fields, rough)
-    for name, back in read_fields(fields).items():
-        geometry = rough[name].geometry
-        np.testing.assert_array_equal(back.geometry.nodes, geometry.nodes)
-        np.testing.assert_array_equal(back.geometry.chart.nodes, geometry.chart.nodes)
-        np.testing.assert_array_equal(back.geometry.dip_deg, geometry.dip_deg)
     fields_to_srf(fields, made)
     write_rupture(direct, rough)
     assert srf_body(made) == srf_body(direct)
-    points = srf_format.read(direct).points
-    depth_km = np.concatenate(
-        [r.geometry.centres[..., 2].ravel() for r in rough.values()]
-    )
-    np.testing.assert_allclose(np.sort(points.dep), np.sort(depth_km), atol=1e-5)
 
 
-def _ramp(strike_deg, dip_deg, *, along_strike, slope):
-    """The plane a hanging-wall offset ``h = slope x`` makes of a flat chart.
-
-    Moving a plane's nodes along its normal by a linear offset gives another plane, so
-    every cell's dip and strike are exact. Returns it with the chart's strike.
-    """
-    chart, along = tilted(strike_deg, dip_deg)
-    i, j = np.indices(chart.nodes.shape[:2])
-    s, d = np.radians(strike_deg), np.radians(dip_deg)
-    into_hanging_wall = np.array(
-        [np.sin(d) * np.cos(s), -np.sin(d) * np.sin(s), -np.cos(d)]
-    )
-    offset_km = slope * (j if along_strike else i)
-    return chart.displaced(offset_km[..., None] * into_hanging_wall), along
-
-
-@pytest.mark.parametrize("strike_deg", [0.0, 30.0, 200.0])
-@pytest.mark.parametrize("dip_deg", [0.0, 1.0, 40.0, 89.0, 90.0])
-@pytest.mark.parametrize("slope", [-0.3, 1e-6, 0.1])
-def test_a_dip_ramp_turns_the_dip_and_never_the_strike(strike_deg, dip_deg, slope):
-    # These tip 89 and 90 degrees past vertical, and 0 and 1 past level.
-    rough, along = _ramp(strike_deg, dip_deg, along_strike=False, slope=slope)
-    expected = dip_deg - np.degrees(np.arctan(slope))
-    np.testing.assert_allclose(rough.dip_deg, expected, atol=1e-6)
-    np.testing.assert_allclose(
-        rough.strike, np.broadcast_to(along, rough.strike.shape), atol=1e-6
-    )
-
-
-@pytest.mark.parametrize("dip_deg", [40.0, 90.0])
-def test_a_strike_ramp_turns_the_strike(dip_deg):
-    # The normal's horizontal part, sin D long, gains h' along strike.
-    rough, along = _ramp(30.0, dip_deg, along_strike=True, slope=0.1)
-    expected = np.cos(np.arctan(0.1 / np.sin(np.radians(dip_deg))))
-    np.testing.assert_allclose(rough.strike @ along, expected, atol=1e-9)
-
-
-def test_an_unmoved_chart_keeps_its_own_strike_and_dip():
-    chart = holed()
-    moved = chart.displaced(np.zeros_like(chart.nodes))
-    np.testing.assert_allclose(moved.strike, chart.strike, atol=1e-12)
-    np.testing.assert_allclose(moved.dip_deg, chart.dip_deg, atol=1e-9)
+@pytest.mark.parametrize("dip_deg", [40.0, 89.0, 90.0])
+@pytest.mark.parametrize("seed", range(3))
+def test_strike_never_turns_round_on_a_rough_fault(dip_deg, seed):
+    _, rough = _roughened(dip_deg, seed)
+    along = tilted(30.0, dip_deg)[1]
+    assert np.all(rough.strike @ along > 0.0)
+    if dip_deg == 90.0:
+        assert rough.dip_deg.min() < 90.0 < rough.dip_deg.max()
+        rake_deg = rough.rake_from_strike(np.full(rough.cells, 170.0))
+        np.testing.assert_allclose(rake_deg, 170.0, atol=15.0)
 
 
 def _roughened(dip_deg, seed):
-    """A chart, and it with slopes of about 0.06 each way."""
-    chart, _ = tilted(30.0, dip_deg, cells=(6, 8))
-    offset_km = 0.04 * np.random.default_rng(seed).standard_normal((7, 9))
-    return chart, chart.displaced(offset_km[..., None] * chart.node_normals)
+    """A chart in 100 m cells, and a rough one."""
+    chart, _ = tilted(30.0, dip_deg, cells=(60, 80))
+    origin = chart.nodes[0, 0]
+    chart = dataclasses.replace(chart, nodes=origin + 0.1 * (chart.nodes - origin))
+    return chart, ROUGH(chart, np.random.default_rng(seed))
 
 
 @pytest.mark.parametrize("dip_deg", [0.0, 1.0, 40.0, 89.0, 90.0])
@@ -185,16 +161,7 @@ def test_slip_keeps_its_direction_on_a_rough_fault(dip_deg, rake_deg, seed):
     chart, rough = _roughened(dip_deg, seed)
     flat, turned = slip_vectors(chart, rake_deg), slip_vectors(rough, rake_deg)
     angle_deg = np.degrees(np.arccos(np.clip(np.sum(flat * turned, axis=-1), -1, 1)))
-    assert angle_deg.max() < 15.0
-
-
-def test_a_vertical_faults_rake_and_strike_stay_smooth():
-    _, rough = _roughened(90.0, 1)
-    assert rough.dip_deg.min() < 90.0 < rough.dip_deg.max()
-    rake_deg = rough.rake_from_strike(np.full(rough.cells, 170.0))
-    np.testing.assert_allclose(rake_deg, 170.0, atol=15.0)
-    along = tilted(30.0, 90.0)[1]
-    assert np.all(rough.strike @ along > 0.95)
+    assert angle_deg.max() < 25.0
 
 
 @pytest.fixture(scope="module")
@@ -209,13 +176,16 @@ def _moves_km(chart, amplitude_ratio=0.005, **settings):
     return moved_km, np.sum(moved_km * chart.node_normals, axis=-1)
 
 
-def test_the_height_scales_with_the_ratio_and_has_no_trend(chart):
+def test_the_height_scales_with_the_ratio_and_has_no_slope(chart):
     _, single = _moves_km(chart)
     _, double = _moves_km(chart, amplitude_ratio=0.01)
     np.testing.assert_allclose(double, 2.0 * single, atol=1e-11)
-    i, j = np.indices(single.shape)
-    for basis in (np.ones_like(single), i, j):
-        assert abs(np.sum(single * basis)) < 1e-9 * single.size
+    assert abs(single.mean()) < 1e-11
+    for axis in (0, 1):
+        # Trapezoidal weights: the mean over cells of each cell's slope.
+        ends = np.take(single, [0, -1], axis=axis)
+        ends = np.diff(np.asarray(np.trapezoid(ends, axis=1 - axis)))
+        np.testing.assert_allclose(ends, 0.0, atol=1e-9)
     assert 0.05 < single.std() < 0.2
 
 

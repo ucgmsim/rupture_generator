@@ -462,7 +462,7 @@ def geometric_correction(geometry: Geometry, rake_deg: float) -> float:
         The correction.
     """
     dip_deg = float(np.mean(geometry.dip_deg[geometry.occupied]))
-    # A rough vertical fault's dips average just past 90 as often as just short of it.
+    # A sheet that passes vertical may average past 90.
     dip_deg = min(dip_deg, 180.0 - dip_deg)
     if dip_deg <= DIP_PLATEAU_DEG:
         dip_factor = 1.0
@@ -622,8 +622,7 @@ def embed(
     noise : Noise
         The families.
     geometry : Geometry
-        The smooth chart. A rough fault draws its noise there, where every realisation's
-        roughness shares the one embedding.
+        The chart.
     magnitude : float
         The segment's moment magnitude, which sets each family's lengths.
     marginal : Marginal, optional
@@ -772,9 +771,7 @@ class DrawnSlip:
             anywhere.
         """
         geometry = context.geometry
-        noise = embed(
-            self.noise, geometry.chart, context.source.magnitude, self.marginal
-        )
+        noise = embed(self.noise, geometry, context.source.magnitude, self.marginal)
         latent, _ = noise.draw(rng)
         pattern = self._taper(self.marginal.apply(latent), geometry.occupied)
         total = context.moment_nm(pattern)
@@ -975,9 +972,9 @@ class GaussianRake:
         Drawn
             Rake on the sheet in degrees.
         """
-        latent, _ = embed(
-            self.noise, context.geometry.chart, context.source.magnitude
-        ).draw(rng)
+        latent, _ = embed(self.noise, context.geometry, context.source.magnitude).draw(
+            rng
+        )
         return Drawn(context.source.rake_deg + self.sigma_deg * standardise(latent))
 
 
@@ -1135,7 +1132,7 @@ class CorrelatedPerturbation:
         rho = self.correlation
         noise = slip.sampler
         if self.noise is not None:
-            noise = embed(self.noise, context.geometry.chart, context.source.magnitude)
+            noise = embed(self.noise, context.geometry, context.source.magnitude)
         independent, _ = noise.draw(rng)
         displacement_s = -scale_s * standardise(
             mix((rho, slip.latent), (np.sqrt(1.0 - rho * rho), independent))

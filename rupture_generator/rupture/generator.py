@@ -36,7 +36,7 @@ from rupture_generator.rupture.models import (
     read_at_centres,
 )
 from rupture_generator.rupture.propagator import DEFAULT_JUMP_MODEL, JumpModel
-from rupture_generator.rupture.realisation import Realisation
+from rupture_generator.rupture.realisation import Hypocentre, Realisation
 from rupture_generator.rupture.source import SegmentSource, magnitude_from_moment
 
 OFF_FAULT_SLOWNESS_FACTOR = 10.0
@@ -377,14 +377,15 @@ FIELDS_STREAM = 0
 JUMP_STREAM = 1
 """The spawn key's first element for the jump onto a segment."""
 
-ROUGHNESS_STREAM = 3
-"""The spawn key's first element for a segment's roughness."""
 MOMENT_STREAM = 2
 """The spawn key, whole, for the departures of an event's moment between components.
 
 One stream serves the whole event, since a component's share depends on every other
 component's. Its key is one element where a segment's is two, so it can't collide with
 any segment's stream."""
+
+ROUGHNESS_STREAM = 3
+"""The spawn key's first element for a segment's roughness."""
 
 
 def _segment_rng(seed: int, stream: int, segment: str) -> np.random.Generator:
@@ -512,6 +513,30 @@ def first_arrival(
     )
 
 
+def _roughened(
+    realisation: Realisation[Geometry], models: Mapping[str, RuptureModel], seed: int
+) -> Realisation[Geometry]:
+    """The realisation on rough faults, with its hypocentre in the same cell."""
+    faults = {
+        name: models[name].roughness(chart, _segment_rng(seed, ROUGHNESS_STREAM, name))
+        for name, chart in realisation.items()
+    }
+    rough = realisation.with_segments(faults)
+    hypocentre = realisation.hypocentre
+    if (
+        hypocentre is None
+        or faults[hypocentre.segment] is realisation[hypocentre.segment]
+    ):
+        return rough
+    cell = realisation[hypocentre.segment].cell_at(
+        hypocentre.strike_km, hypocentre.dip_km
+    )
+    moved = Hypocentre(
+        hypocentre.segment, *faults[hypocentre.segment].centre_arc_km(*cell)
+    )
+    return dataclasses.replace(rough, hypocentre=moved)
+
+
 def generate(
     realisation: Realisation[Geometry],
     medium: Medium,
@@ -524,8 +549,9 @@ def generate(
 ) -> Realisation[SegmentRupture]:
     """Draw every segment of a fault system, parents before children.
 
-    Each model's roughness first makes its segments' faults rough. Everything after that
-    is drawn on the rough faults, as on any curved fault.
+    Each model's roughness first makes its segments' faults rough, and moves the
+    hypocentre with its cell. Everything after that is drawn on the rough faults, as on
+    any curved fault.
 
     This function adds where and when each front starts. The root starts at the
     hypocentre, and ``jump_rule`` finds every other start from the parent drawn just
@@ -578,13 +604,9 @@ def generate(
         name: model if isinstance(model, RuptureModel) else model[name]
         for name in realisation
     }
-    faults = {
-        name: models[name].roughness(chart, _segment_rng(seed, ROUGHNESS_STREAM, name))
-        for name, chart in realisation.items()
-    }
+    realisation = _roughened(realisation, models, seed)
     drawn: dict[str, SegmentRupture] = {}
-    for name, parent, _ in realisation.in_causal_order():
-        geometry = faults[name]
+    for name, parent, geometry in realisation.in_causal_order():
         if parent is None:
             hypocentre = realisation.hypocentre
             # `in_causal_order` refuses a realisation without one.

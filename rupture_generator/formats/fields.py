@@ -15,8 +15,7 @@ Each segment is a group of its own name, with its units in each variable's ``uni
 
 - the drawn cell fields, ``occupied`` and, for a shaped pulse, ``beta``, on
   ``(dip, strike)``;
-- the fault's nodes ``nodes_km``, and for a rough fault its smooth chart's
-  ``chart_nodes_km``, on ``(node_dip, node_strike, axis)``, its cell
+- the chart's nodes ``nodes_km`` on ``(node_dip, node_strike, axis)``, its cell
   centres ``centres_km`` on ``(dip, strike, axis)``, and ``plane_cells`` on
   ``plane``;
 - for readers outside this package, each cell centre's WGS84 ``lon_deg`` and
@@ -31,14 +30,13 @@ Each segment is a group of its own name, with its units in each variable's ``uni
   none;
 - the pulse's ``dt_s`` and the statistics its models reported in attributes.
 
-:func:`read_fields` rebuilds the fault from ``nodes_km`` and ``chart_nodes_km`` and
-ignores the geographic variables, which follow from them. :func:`fields_to_srf` writes
-the file's own pulses, and :func:`read_points` lists the file's points as that SRF does,
-from its own pulses and geographic variables. A file whose ``format_version`` is missing
-or other than :data:`FORMAT_VERSION` is refused.
+:func:`read_fields` rebuilds the chart from ``nodes_km`` alone and ignores the
+geographic variables, which follow from it. :func:`fields_to_srf` writes the file's
+own pulses, and :func:`read_points` lists the file's points as that SRF does, from its
+own pulses and geographic variables. A file whose ``format_version`` is missing or
+other than :data:`FORMAT_VERSION` is refused.
 """
 
-import dataclasses
 import secrets
 from collections.abc import Mapping
 from pathlib import Path
@@ -115,12 +113,6 @@ def _segment(
         geometry.nodes,
         {"units": "km"},
     )
-    if geometry.displaced_from is not None:
-        variables["chart_nodes_km"] = (
-            ("node_dip", "node_strike", "axis"),
-            geometry.chart.nodes,
-            {"units": "km"},
-        )
     variables["centres_km"] = (_CELL + ("axis",), geometry.centres, {"units": "km"})
     variables["plane_cells"] = ("plane", np.asarray(geometry.plane_cells))
     lon_deg, lat_deg, strike_deg = cell_lon_lat_strike(transformer, geometry)
@@ -320,11 +312,6 @@ def _read(
                     occupied=group["occupied"].values.astype(bool),
                     plane_cells=tuple(int(n) for n in group["plane_cells"].values),
                 )
-                if "chart_nodes_km" in group:
-                    chart = dataclasses.replace(
-                        geometry, nodes=group["chart_nodes_km"].values
-                    )
-                    geometry = dataclasses.replace(geometry, displaced_from=chart)
                 values: dict[str, Any] = {f: group[f].values for f in _FIELDS}
                 attrs = {k: float(v) for k, v in group.attrs.items()}
                 segments[name] = SegmentRupture(
