@@ -2,7 +2,6 @@
 
 import dataclasses
 
-import h5py
 import numpy as np
 import pytest
 import srf as srf_format
@@ -124,14 +123,6 @@ def test_a_fields_file_keeps_the_rough_fault_and_its_chart(tmp_path, rough):
         [r.geometry.centres[..., 2].ravel() for r in rough.values()]
     )
     np.testing.assert_allclose(np.sort(points.dep), np.sort(depth_km), atol=1e-5)
-
-
-def test_a_version_1_file_still_reads(tmp_path, ruptures):
-    path = tmp_path / "old.h5"
-    write_fields(path, ruptures)
-    with h5py.File(path, "r+") as handle:
-        handle.attrs["format_version"] = 1
-    assert list(read_fields(path)) == list(ruptures)
 
 
 def _ramp(strike_deg, dip_deg, *, along_strike, slope):

@@ -32,10 +32,10 @@ Each segment is a group of its own name, with its units in each variable's ``uni
 - the pulse's ``dt_s`` and the statistics its models reported in attributes.
 
 :func:`read_fields` rebuilds the fault from ``nodes_km`` and ``chart_nodes_km`` and
-ignores the geographic variables, which follow from them. :func:`fields_to_srf` writes the file's
-own pulses, and :func:`read_points` lists the file's points as that SRF does, from its
-own pulses and geographic variables. A file whose ``format_version`` is missing or
-later than :data:`FORMAT_VERSION` is refused. Version 1 had no ``chart_nodes_km``.
+ignores the geographic variables, which follow from them. :func:`fields_to_srf` writes
+the file's own pulses, and :func:`read_points` lists the file's points as that SRF does,
+from its own pulses and geographic variables. A file whose ``format_version`` is missing
+or other than :data:`FORMAT_VERSION` is refused.
 """
 
 import dataclasses
@@ -63,7 +63,7 @@ from rupture_generator.rupture.realisation import Hypocentre, Realisation
 if TYPE_CHECKING:
     import xarray as xr
 
-FORMAT_VERSION = 2
+FORMAT_VERSION = 1
 """The layout :func:`write_fields` writes, in the root attribute ``format_version``."""
 
 SUFFIXES = (".h5", ".nc")
@@ -249,7 +249,7 @@ def read_fields(path: Path | str) -> Realisation[SegmentRupture]:
     ------
     RuptureGeneratorError
         If the file lacks a segment, a variable :func:`write_fields` writes or its
-        ``format_version``, or its ``format_version`` is later than :data:`FORMAT_VERSION`.
+        ``format_version``, or its ``format_version`` is not :data:`FORMAT_VERSION`.
     OSError
         If reading the file fails.
     """
@@ -300,10 +300,10 @@ def _read(
                 f"{path} has no format_version; it is not a fields file"
             )
         version = int(root.attrs["format_version"])
-        if not 1 <= version <= FORMAT_VERSION:
+        if version != FORMAT_VERSION:
             raise RuptureGeneratorError(
                 f"{path} is a version {version} fields file, and this version of "
-                f"rupture-generator reads up to version {FORMAT_VERSION}"
+                f"rupture-generator reads version {FORMAT_VERSION}"
             )
         try:
             names = [str(name) for name in root["segment"].values]

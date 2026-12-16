@@ -171,7 +171,7 @@ def holed_ruptures(ruptures):
 
 def test_the_file_records_its_format_version(fields_path):
     with h5py.File(fields_path) as handle:
-        assert handle.attrs["format_version"] == FORMAT_VERSION == 2
+        assert handle.attrs["format_version"] == FORMAT_VERSION == 1
 
 
 def test_a_file_without_a_format_version_is_refused(tmp_path, fields_path):
