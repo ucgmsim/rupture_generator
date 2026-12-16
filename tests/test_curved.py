@@ -21,7 +21,7 @@ from rupture_generator.rupture.source import (
     moment_from_magnitude,
 )
 
-from .conftest import CFM, EXAMPLE, NZTM
+from .conftest import CFM, EXAMPLE, NZTM, slip_vectors
 
 EXAMPLES = EXAMPLE.parent
 
@@ -259,3 +259,18 @@ def test_a_surface_outside_the_frame_is_refused():
         RuptureGeneratorError, match=r"EPSG:32612 .* the faults 'Hikurangi' lie outside"
     ):
         rupture_config.build(_loaded("hikurangi", crs="EPSG:32612"))
+
+
+def test_ventura_slips_up_its_sheet_where_the_flat_dips_back():
+    loaded = rupture_config.load(EXAMPLES / "ventura.toml")
+    loaded = dataclasses.replace(
+        loaded, geometry=dataclasses.replace(loaded.geometry, spacing_km=1.0)
+    )
+    chart = rupture_config.build(loaded).realisation["Ventura"]
+    slip = slip_vectors(chart, 90.0)[..., :2]
+    right = np.stack([chart.strike[..., 1], -chart.strike[..., 0]], -1)
+    up_chart = (chart.nodes[:-1, :-1] - chart.nodes[1:, :-1])[..., :2]
+    on_fault = chart.occupied
+    against_strike = np.sum(-right * up_chart, axis=-1) < 0.0
+    assert against_strike[on_fault].mean() > 0.1
+    assert np.all(np.sum(slip * up_chart, axis=-1)[on_fault] > 0.0)

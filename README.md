@@ -68,6 +68,7 @@ match the observations of its earthquake.
 | `alpine_hope.toml` | Alpine-Hope Mw 8.31 scenario, rupture 71072 of the 2022 NZ NSHM | [Gerstenberger et al. (2024)](https://doi.org/10.1785/0120230165), on the NZ Community Fault Model v1.0 of [Seebeck et al. (2024)](https://doi.org/10.1080/00288306.2023.2181362) |
 | `hikurangi.toml`   | Hypothetical Mw 8.9 rupture of the whole Hikurangi subduction interface | The triangulated interface of the NZ Community Fault Model v1.0 of [Seebeck et al. (2024)](https://doi.org/10.1080/00288306.2023.2181362) |
 | `puysegur.toml`    | Hypothetical Mw 8.5 rupture of the whole Puysegur subduction interface | The triangulated interface of the NZ Community Fault Model v1.0 of [Seebeck et al. (2024)](https://doi.org/10.1080/00288306.2023.2181362) |
+| `ventura.toml`     | Hypothetical Mw 7.35 rupture of the Pitas Point-Ventura blind thrust, California, a ramp-flat-ramp | The ramp-flat model of [Hubbard et al. (2014)](https://doi.org/10.1785/0120130125) in the [SCEC Community Fault Model 7.0](https://doi.org/10.5281/zenodo.13685611) of [Plesch et al. (2007)](https://doi.org/10.1785/0120050211), welded into one sheet by `examples/ventura_surface.py` |
 | `maule.toml`       | 2010 Mw 8.8 Maule, Chile, earthquake     | Slab2 of [Hayes et al. (2018)](https://doi.org/10.1126/science.aat4723), cut to the outline of SRCMOD s2010MAULEC02HAYE of [Hayes (2017)](https://doi.org/10.1016/j.epsl.2017.04.003) by `examples/maule_surface.py` |
 
 `crustal.toml` is a scenario Mw 6.2 on the Hope fault, and `two_faults.toml` and
@@ -81,6 +82,15 @@ match the observations of its earthquake.
 interface, at 5 km resolution for visualisation purposes, with depth stretched three times and Chile's coastline from
 [Natural Earth](https://www.naturalearthdata.com) at sea level. The black lines are the
 rupture front every ten seconds. [Open it in Rerun's web viewer](https://app.rerun.io/version/0.38.1/?url=https://raw.githubusercontent.com/ucgmsim/rupture_generator/master/docs/maule.rrd) to see an interactive 3D model. Rupture definition is in `examples/maule.toml`*
+
+![Slip, rake and stretch on the S-shaped Pitas Point-Ventura thrust beneath the Californian coast, the camera circling it](https://raw.githubusercontent.com/ucgmsim/rupture_generator/master/docs/images/ventura_orbit.gif)
+
+*A hypothetical Mw 7.35 rupture of the Pitas Point-Ventura thrust, which steps from a ramp
+to a nearly level flat and down a second ramp, with depth stretched twice and California's
+coastline from [Natural Earth](https://www.naturalearthdata.com) at sea level. From the top:
+slip, with the rupture front every five seconds; rake on the unrolled sheet, about pure
+thrust, with arrows along the hanging wall's slip; and how far unrolling stretches each
+triangle of the surface, at most 2.7% over 95% of the area. Rupture definition is in `examples/ventura.toml`*
 
 ---
 
@@ -97,12 +107,11 @@ rupture front every ten seconds. [Open it in Rerun's web viewer](https://app.rer
 
 The fields file is the primary output: an xarray DataTree in HDF5, one group per
 segment, binary and compressed. It holds every drawn field in double precision on
-the segment's `(dip, strike)` grid, with the chart's nodes and their roughness,
-each cell's WGS84 position, depth, strike and dip on the rough fault, its area, and
-each subfault's slip-rate pulse in single precision, as an SRF holds it. Its
-`format_version` attribute names its layout, and
-`rupture_generator/formats/fields.py` describes it. Any HDF5 or netCDF reader opens
-it, and `xarray.open_datatree(path, engine="h5netcdf")` reads it whole.
+the segment's `(dip, strike)` grid, with the chart's nodes, each cell's WGS84
+position, strike, dip and area, and each subfault's slip-rate pulse in single
+precision, as an SRF holds it. Its `format_version` attribute names its layout,
+and `rupture_generator/formats/fields.py` describes it. Any HDF5 or netCDF reader
+opens it, and `xarray.open_datatree(path, engine="h5netcdf")` reads it whole.
 
 An SRF is an export of it. `rupture-to-srf` writes the file's own pulses, and its
 SRF is byte for byte the one `rupture-generator` writes directly from the same
@@ -226,6 +235,13 @@ and rescales the components to the event's moment. The shares within a component
 fixed, so the mean slip within a component stays the same and no segment's moment can
 reach zero. The draw has its own stream from the seed, so it leaves the random numbers
 of every other draw, such as a `sampled` propagation's tree, as they were.
+
+`rake_deg` is measured from strike on a planar fault. On a curved one it's measured on the
+unrolled sheet, where 90 degrees slips straight up the sheet, and the surface carries that
+direction round its bends. Each cell's own strike can't serve, because it turns by 180
+degrees wherever a nearly level surface dips back. The outputs record each cell's rake from
+its own strike, as an SRF needs, so on a curved fault they differ from the `rake_deg` here.
+
 `[propagation.model]` is the jump model (Shaw & Dieterich, 2007). The model gives
 every gap a probability that the rupture jumps it, which picks a `sampled` or
 `likeliest` tree. It also sets the widest gap each jump can cross. Among the pairs of
@@ -284,7 +300,7 @@ write_rupture(path, ruptures)
 
 A `RuptureModel` is six field models: `slip`, `rise`, `rake`, `speed`,
 `perturbation`, the onset's displacement off the coherent front, and `roughness`,
-the rough fault's displacement off the chart. Each is any
+the rough fault's displacement off the smooth chart. Each is any
 callable with the arguments its protocol in `rupture_generator.rupture.models`
 states. The defaults are the Graves & Pitarka model, which the TOML file
 configures. Its `pulse` holds the slip-rate sample interval and the pulse's
@@ -376,19 +392,14 @@ pull request against the base branch and posts the comparison.
 - A curved interface's grid is regular on the unrolled sheet and can't follow a
   curving strike. The correlation lengths' strike and dip axes turn from the local
   strike and dip by 28 degrees on the NZ Community Fault Model's Hikurangi interface
-  and 13 on Puysegur, for all but the most turned twentieth of the area. Rake is
-  measured from each cell's own strike and is unaffected.
-- Where an interface lies nearly flat and its mesh dips locally the other way, the cell's
-  strike turns by 180 degrees, and a constant rake slips that cell the opposite way:
-  on the Hikurangi interface charted at 5 km, 1% of the area, at 3 km depth with
-  dips under 1.3 degrees.
+  and 13 on Puysegur, for all but the most turned twentieth of the area. Rake turns
+  with them, because it's measured on the sheet.
 - A TSurf file must be in the config's `crs`.
-- Roughness displaces the SRF's points onto the rough surface and nothing else:
-  the front, the moment and the rise time read the flat chart, as in genslip
-  v5.6.3. Its roughness-correlated rupture and rise time perturbations (`tsfac2`,
+- Faults are smooth unless `[roughness] amplitude_ratio` is set. The SCEC Broadband
+  Platform runs genslip at 0.005. A rough fault's points move onto the rough surface and
+  take its strike and dip, and slip keeps its direction on the sheet, where genslip
+  keeps its rake. The front and the rise times are drawn on the smooth fault, as in
+  genslip. Its roughness-correlated rupture and rise time perturbations (`tsfac2`,
   `rtime2`), off by default there, aren't implemented.
 - Roughness along the normal can lift a point near the ground out of it, as
   genslip's can. `[roughness] keep_depth = true` moves points horizontally instead.
-- Rake isn't turned with the rough fault, as in genslip. On a shallow interface a
-  small tilt turns strike a long way, and the slip direction with it: by 18 degrees
-  RMS on Hikurangi in 1 km cells, against 4 on the steep `beavan` example.

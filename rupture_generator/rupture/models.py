@@ -9,8 +9,8 @@ segment's fields, in a fixed order:
 4. A :class:`SpeedModel` gives the front's speed, from slip's latent.
 5. A :class:`PerturbationModel` gives the onset displacement, from slip's latent and
    the moment, and how far from the seed it takes to grow in.
-6. A :class:`RoughnessModel` gives each node's displacement off the chart: the
-   rough fault surface, which the SRF's points and facets lie on and nothing else reads.
+6. A :class:`RoughnessModel` gives each node's displacement off the chart. The rupture
+   lies on the rough fault that makes, and the other models read the smooth chart.
 
 Slip's latent is the one dependency between models. A model that correlates with slip
 mixes its own draw into :attr:`SlipField.latent`. Its draw comes from
@@ -266,7 +266,9 @@ class RakeModel(Protocol):
         Returns
         -------
         Drawn
-            Rake in degrees.
+            Rake on the sheet in degrees, from the chart's ``j`` axis, which
+            :meth:`Geometry.rake_from_strike` explains. On a plane it's the rake from
+            strike.
         """
         ...
 
@@ -1011,7 +1013,7 @@ class GaussianRake:
         Returns
         -------
         Drawn
-            Rake in degrees.
+            Rake on the sheet in degrees.
         """
         latent, _ = embed(self.noise, context.geometry, context.source.magnitude).draw(
             rng
@@ -1204,9 +1206,9 @@ class SelfAffineRoughness:
     power law past the corner wavelength ``2 pi a``: Shi & Day's (2013, JGR 118,
     1122-1141) self-affine fault. Its standard deviation is
     ``amplitude_ratio * maximum_wavelength_km``, their amplitude-to-wavelength ratio
-    ``alpha``. The defaults are those the SCEC Broadband Platform runs genslip
-    v5.6.3 with, ``alpha_rough=0.005``, ``lambda_max=25`` and genslip's ``H = 1``.
-    The grid is the short-wavelength edge.
+    ``alpha``. It's zero by default, which leaves the fault smooth. The SCEC Broadband
+    Platform runs genslip v5.6.3 with ``alpha_rough=0.005``, ``lambda_max=25`` and
+    genslip's ``H = 1``. The grid is the short-wavelength edge.
 
     The model removes the offset's least-squares plane, so the chart is the plane
     the rough fault scatters about and roughness turns no segment as a whole. Each
@@ -1218,7 +1220,7 @@ class SelfAffineRoughness:
     Attributes
     ----------
     amplitude_ratio : float
-        Shi & Day's ``alpha``. Zero draws a flat fault.
+        Shi & Day's ``alpha``. Zero leaves the fault smooth.
     maximum_wavelength_km : float
         The corner wavelength ``2 pi a``, in kilometres.
     hurst : float
@@ -1227,7 +1229,7 @@ class SelfAffineRoughness:
         Move nodes horizontally, keeping their depth.
     """
 
-    amplitude_ratio: float = 0.005
+    amplitude_ratio: float = 0.0
     maximum_wavelength_km: float = 25.0
     hurst: float = 1.0
     keep_depth: bool = False

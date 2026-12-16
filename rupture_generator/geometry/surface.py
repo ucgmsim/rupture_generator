@@ -638,6 +638,34 @@ def _orient(flat: np.ndarray, vertices_km: np.ndarray) -> np.ndarray:
     return centred @ np.column_stack([down, along])
 
 
+def sheet_stretch(
+    vertices: np.ndarray, triangles: np.ndarray, flat: np.ndarray
+) -> tuple[np.ndarray, np.ndarray]:
+    """How far a flattening stretches each triangle, and which way up it leaves it.
+
+    Parameters
+    ----------
+    vertices : np.ndarray
+        Vertex positions, ``(n, 3)``.
+    triangles : np.ndarray
+        Corner indices, ``(m, 3)``.
+    flat : np.ndarray
+        The vertices' flat coordinates, ``(n, 2)``, as :func:`flatten` returns.
+
+    Returns
+    -------
+    stretch : np.ndarray
+        Each triangle's worst-direction length error, ``|log(sigma)|`` over the
+        singular values of its flattening, ``(m,)``.
+    folded : np.ndarray
+        Whether the flattening turns each triangle over, ``(m,)``.
+    """
+    frames, _ = _local_frames(vertices, triangles)
+    jacobians = _linear_maps(frames, flat[triangles])
+    sigma = np.linalg.svd(jacobians, compute_uv=False)
+    return np.abs(np.log(sigma)).max(axis=1), np.linalg.det(jacobians) <= 0.0
+
+
 def surface_chart(
     vertices_km: np.ndarray, triangles: np.ndarray, spacing_km: float
 ) -> Geometry:
@@ -690,15 +718,14 @@ def surface_chart(
     flat = flatten(vertices_km, triangles)
 
     # Check, on the sheet as flatten returns it, wound anticlockwise.
-    frames, areas_km2 = _local_frames(vertices_km, triangles)
-    jacobians = _linear_maps(frames, flat[triangles])
-    folded = int(np.count_nonzero(np.linalg.det(jacobians) <= 0.0))
+    stretch, turned = sheet_stretch(vertices_km, triangles, flat)
+    folded = int(np.count_nonzero(turned))
     if folded:
         raise RuptureGeneratorError(
             f"flattening folds {folded} of the mesh's {len(triangles)} triangles "
             "over the rest"
         )
-    stretch = np.abs(np.log(np.linalg.svd(jacobians, compute_uv=False))).max(axis=1)
+    _, areas_km2 = _local_frames(vertices_km, triangles)
     percentile = _area_quantile(stretch, areas_km2, 0.95)
     if percentile > MAXIMUM_STRETCH:
         raise RuptureGeneratorError(

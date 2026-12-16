@@ -6,6 +6,10 @@ planes laid side by side along strike, each sharing its junction column of nodes
 the next, so the chart is one continuous grid. Its ``occupied`` mask says which cells
 are fault. The spacing and the cell a position names come from occupied cells only,
 so nodes off the fault need only be finite.
+
+A rough fault is a chart with its nodes moved (:meth:`Geometry.displaced`). Its cells'
+centres, areas, strikes, dips and rakes are the rough surface's own, and the distances
+along it are still the smooth chart's.
 """
 
 import dataclasses
@@ -118,11 +122,14 @@ class Geometry:
     plane_cells : tuple of int
         How many cell columns each plane has, in trace order. Each plane writes as
         its own SRF plane.
+    displaced_from : Geometry or None
+        For a rough fault, the smooth chart its nodes moved from.
     """
 
     nodes: NodeArray
     occupied: CellMask
     plane_cells: tuple[int, ...]
+    displaced_from: "Geometry | None" = None
 
     def __post_init__(self) -> None:
         """Check the shapes agree."""
@@ -161,6 +168,11 @@ class Geometry:
     def cells(self) -> tuple[int, int]:
         """tuple[int, int]: Cell counts down dip and along strike, ``(n_i, n_j)``."""
         return (self.nodes.shape[0] - 1, sum(self.plane_cells))
+
+    @property
+    def chart(self) -> "Geometry":
+        """Geometry: The smooth chart, which is this one unless it was displaced."""
+        return self if self.displaced_from is None else self.displaced_from
 
     @property
     def planes(self) -> int:
@@ -208,7 +220,7 @@ class Geometry:
         return np.divide(normal, length, out=np.zeros_like(normal), where=length > 0)
 
     def displaced(self, displacement_km: NodeArray) -> "Geometry":
-        """Move every node by its own displacement.
+        """Move every node by its own displacement, to make a rough fault of a chart.
 
         Parameters
         ----------
@@ -218,9 +230,11 @@ class Geometry:
         Returns
         -------
         Geometry
-            The chart with its nodes moved, and the same cells and planes.
+            The moved chart, which keeps this one as its :attr:`chart`.
         """
-        return Geometry(self.nodes + displacement_km, self.occupied, self.plane_cells)
+        return dataclasses.replace(
+            self, nodes=self.nodes + displacement_km, displaced_from=self.chart
+        )
 
     @functools.cached_property
     def areas_km2(self) -> CellArray:
@@ -234,7 +248,14 @@ class Geometry:
 
     @functools.cached_property
     def dip_deg(self) -> CellArray:
-        """CellArray: Cell dips from horizontal in degrees, 0 for a degenerate cell."""
+        """CellArray: Cell dips from horizontal in degrees, 0 for a degenerate cell.
+
+        On a rough fault a cell tipped past vertical dips at more than 90 degrees, and
+        one tipped past level at less than 0, as in genslip, so that :attr:`strike`
+        needn't turn round.
+        """
+        if self.displaced_from is not None:
+            return self._rough_orientation[1]
         normal = self._diagonal_normals
         length = np.linalg.norm(normal, axis=-1)
         cosine = np.divide(
@@ -253,7 +274,13 @@ class Geometry:
         vector follows the horizontal part of the cell's ``j`` edges instead. A cell
         with neither reads as east, ``(1, 0)``, as :attr:`dip_deg` reads 0 for a
         degenerate cell.
+
+        A rough fault's cells take the side their smooth chart's do. Roughness tips
+        about half of a vertical fault's cells each way, and strikes that followed them
+        would turn by 180 degrees from cell to cell.
         """
+        if self.displaced_from is not None:
+            return self._rough_orientation[0]
         normal = self._diagonal_normals
         tolerance = VERTICAL_TOLERANCE * 2.0 * self.areas_km2
         # With depth positive down, an upward normal's horizontal part points down dip;
@@ -271,39 +298,23 @@ class Geometry:
         east = np.broadcast_to([1.0, 0.0], direction.shape)
         return np.divide(direction, size, out=east.copy(), where=size > 0)
 
-    def orientation_from(self, chart: "Geometry") -> tuple[np.ndarray, CellArray]:
-        """Each cell's strike and dip, with the hanging wall on the side ``chart`` has it.
+    @functools.cached_property
+    def _side(self) -> CellArray:
+        """CellArray: 1 where ``AC x BD`` points into strike's hanging wall, or -1.
 
-        :attr:`strike` puts the dip to its right. Read off a rough fault it would turn
-        by 180 degrees wherever the roughness tips a cell past vertical or past level,
-        and a rake measured from it would slip that cell the opposite way. Here a cell
-        tipped past vertical keeps its strike and dips at more than 90 degrees, and one
-        tipped past level keeps its strike and dips at less than 0, as in genslip
-        v5.6.3.
-
-        Parameters
-        ----------
-        chart : Geometry
-            The chart this one is displaced from.
-
-        Returns
-        -------
-        strike : np.ndarray
-            Unit horizontal vectors, ``(n_i, n_j, 2)``, as :attr:`strike`. A level cell
-            takes the chart's.
-        dip_deg : CellArray
-            Dips in degrees, in ``(-90, 180)``.
+        The hanging wall is up, and to the right of strike on a vertical cell.
         """
+        normal, strike = self._diagonal_normals, self.strike
+        toward_right = normal[..., 0] * strike[..., 1] - normal[..., 1] * strike[..., 0]
+        return np.where(toward_right < normal[..., 2], -1.0, 1.0)
+
+    @functools.cached_property
+    def _rough_orientation(self) -> tuple[np.ndarray, CellArray]:
+        """Each cell's strike and dip, the hanging wall on the side its chart has it."""
+        chart = self.chart
         right = np.stack([chart.strike[..., 1], -chart.strike[..., 0]], axis=-1)
-
-        def toward_right(normal: np.ndarray) -> np.ndarray:
-            return np.sum(normal[..., :2] * right, axis=-1)
-
-        # The normal into the hanging wall points up, or to the right on a vertical cell.
-        flat = chart._diagonal_normals
-        side = np.where(toward_right(flat) - flat[..., 2] < 0.0, -1.0, 1.0)
-        normal = side[..., None] * self._diagonal_normals
-        past_level = np.where(toward_right(normal) < 0.0, -1.0, 1.0)
+        normal = chart._side[..., None] * self._diagonal_normals
+        past_level = np.where(np.sum(normal[..., :2] * right, axis=-1) < 0.0, -1.0, 1.0)
         across = past_level[..., None] * normal[..., :2]
         size = np.linalg.norm(across, axis=-1)
         strike = np.divide(
@@ -314,6 +325,72 @@ class Geometry:
         )
         return strike, past_level * np.degrees(np.arctan2(size, -normal[..., 2]))
 
+    def _sheet_axes(self) -> tuple[CellArray, CellArray]:
+        """Each cell's sign and offset in ``from_strike = offset_deg + sign * on_sheet``."""
+        p = self.nodes
+        axis = p[:-1, 1:] - p[:-1, :-1] + p[1:, 1:] - p[1:, :-1]
+        east, north = self.strike[..., 0], self.strike[..., 1]
+        dip = np.radians(self.dip_deg)
+        side = self.chart._side
+        hanging = np.sum(side * self.chart.areas_km2, where=self.occupied)
+        sheet = -1.0 if hanging < 0 else 1.0
+        along = axis[..., 0] * east + axis[..., 1] * north
+        up_dip = (
+            np.cos(dip) * (axis[..., 1] * east - axis[..., 0] * north)
+            - np.sin(dip) * axis[..., 2]
+        )
+        offset_deg = np.degrees(np.arctan2(sheet * up_dip, sheet * along))
+        sign = side * sheet
+        return sign, offset_deg + np.where(sign < 0.0, 180.0, 0.0)
+
+    def rake_from_strike(self, rake_deg: CellArray) -> CellArray:
+        """Turn rakes measured on the sheet into rakes from each cell's own strike.
+
+        A rake on the sheet is measured from the chart's ``j`` axis, taken the way that
+        puts the sheet's dip to its right: 90 degrees slips straight up the chart. A
+        curved surface's chart is its unrolled sheet, so one rake there is one direction
+        that the surface carries round its bends. Strike can't do that: it has no
+        value on a level cell, and turns by 180 degrees between cells that dip gently
+        either way.
+
+        On a plane the two rakes are the same. Elsewhere they differ by the angle from
+        the cell's strike to the ``j`` axis, in the cell's plane. Where the sheet passes
+        vertical, strike's hanging wall is the sheet's footwall, which slips the
+        opposite way, so the rake there comes out mirrored too. The sheet's hanging wall
+        is the one that strike gives most of its area.
+
+        Parameters
+        ----------
+        rake_deg : CellArray
+            Rakes on the sheet in degrees, ``(n_i, n_j)``.
+
+        Returns
+        -------
+        CellArray
+            Rakes from :attr:`strike` in degrees, which aren't wrapped.
+        """
+        sign, offset_deg = self._sheet_axes()
+        return offset_deg + sign * rake_deg
+
+    def rake_on_sheet(self, rake_deg: CellArray) -> CellArray:
+        """Turn rakes from each cell's own strike into rakes measured on the sheet.
+
+        The inverse of :meth:`rake_from_strike`, for reading the rake a model drew
+        back from a rupture.
+
+        Parameters
+        ----------
+        rake_deg : CellArray
+            Rakes from :attr:`strike` in degrees, ``(n_i, n_j)``.
+
+        Returns
+        -------
+        CellArray
+            Rakes on the sheet in degrees, which aren't wrapped.
+        """
+        sign, offset_deg = self._sheet_axes()
+        return sign * (rake_deg - offset_deg)
+
     @functools.cached_property
     def spacing_km(self) -> tuple[float, float]:
         """tuple[float, float]: The chart's ``(strike, dip)`` spacing in kilometres.
@@ -321,20 +398,21 @@ class Geometry:
         The sampler and the eikonal solve both take this one spacing. It averages
         every along-strike and every down-dip node step that borders an occupied cell,
         rather than reading one edge, because a plane hung from a bent trace is a
-        trapezoid, whose steps vary from one edge to the other.
+        trapezoid, whose steps vary from one edge to the other. A rough fault's is its
+        smooth chart's, as are its arc distances, so a hypocentre names the same cell.
 
         Raises
         ------
         RuptureGeneratorError
             For a chart with no occupied cell, which has no step on the fault.
         """
-        occupied = self.occupied
+        occupied, nodes = self.occupied, self.chart.nodes
         if not occupied.any():
             raise RuptureGeneratorError(
                 "a chart with no occupied cell has no spacing on the fault"
             )
-        strike = np.linalg.norm(np.diff(self.nodes, axis=1), axis=-1)
-        dip = np.linalg.norm(np.diff(self.nodes, axis=0), axis=-1)
+        strike = np.linalg.norm(np.diff(nodes, axis=1), axis=-1)
+        dip = np.linalg.norm(np.diff(nodes, axis=0), axis=-1)
         return (
             float(np.mean(strike, where=bordering(occupied, (0,)))),
             float(np.mean(dip, where=bordering(occupied, (1,)))),
@@ -347,13 +425,13 @@ class Geometry:
         Shaped ``(n_j+1,)``. With :attr:`dip_arc_km` it lets a hypocentre be two
         lengths rather than two indices.
         """
-        steps = np.linalg.norm(np.diff(self.nodes[0], axis=0), axis=-1)
+        steps = np.linalg.norm(np.diff(self.chart.nodes[0], axis=0), axis=-1)
         return np.concatenate([[0.0], np.cumsum(steps)])
 
     @functools.cached_property
     def dip_arc_km(self) -> np.ndarray:
         """np.ndarray: Distance down dip of each ``j = 0`` edge node row, in km."""
-        steps = np.linalg.norm(np.diff(self.nodes[:, 0], axis=0), axis=-1)
+        steps = np.linalg.norm(np.diff(self.chart.nodes[:, 0], axis=0), axis=-1)
         return np.concatenate([[0.0], np.cumsum(steps)])
 
     def cell_at(self, strike_km: float, dip_km: float) -> tuple[int, int]:

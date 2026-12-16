@@ -15,13 +15,14 @@ Each segment is a group of its own name, with its units in each variable's ``uni
 
 - the drawn cell fields, ``occupied`` and, for a shaped pulse, ``beta``, on
   ``(dip, strike)``;
-- the chart's nodes ``nodes_km``, and the roughness's displacement of them
-  ``roughness_km``, on ``(node_dip, node_strike, axis)``, the chart's cell centres
-  ``centres_km`` on ``(dip, strike, axis)``, and ``plane_cells`` on ``plane``;
-- for readers outside this package, the values an SRF records, on
-  ``(dip, strike)``: each cell centre's WGS84 ``lon_deg`` and ``lat_deg`` and its
-  ``depth_km`` on the rough fault, the cell's ``strike_deg`` there as a true azimuth and
-  its ``dip_deg``, and the chart's ``area_km2``;
+- the fault's nodes ``nodes_km``, and for a rough fault its smooth chart's
+  ``chart_nodes_km``, on ``(node_dip, node_strike, axis)``, its cell
+  centres ``centres_km`` on ``(dip, strike, axis)``, and ``plane_cells`` on
+  ``plane``;
+- for readers outside this package, each cell centre's WGS84 ``lon_deg`` and
+  ``lat_deg``, its ``strike_deg`` as a true azimuth, the value an SRF records and
+  ``rake_deg`` is measured from, its ``dip_deg`` and its ``area_km2``, on
+  ``(dip, strike)``;
 - the pulses: ``slip_rate_m_s`` on ``sample``, every occupied cell's slip rate end to
   end in C order over ``(dip, strike)``, with ``pulse_offset`` and ``pulse_samples``
   on ``(dip, strike)``. Cell ``(i, j)`` slips at ``slip_rate_m_s[pulse_offset[i, j] :
@@ -30,13 +31,14 @@ Each segment is a group of its own name, with its units in each variable's ``uni
   none;
 - the pulse's ``dt_s`` and the statistics its models reported in attributes.
 
-:func:`read_fields` rebuilds the chart and its rough fault from ``nodes_km``
-and ``roughness_km`` and ignores the geographic variables, which follow from them.
-:func:`fields_to_srf` writes the file's own pulses, and :func:`read_points` lists the
-file's points as that SRF does, from its own pulses and geographic variables. A file
-whose ``format_version`` is missing or other than :data:`FORMAT_VERSION` is refused.
+:func:`read_fields` rebuilds the fault from ``nodes_km`` and ``chart_nodes_km`` and
+ignores the geographic variables, which follow from them. :func:`fields_to_srf` writes the file's
+own pulses, and :func:`read_points` lists the file's points as that SRF does, from its
+own pulses and geographic variables. A file whose ``format_version`` is missing or
+later than :data:`FORMAT_VERSION` is refused. Version 1 had no ``chart_nodes_km``.
 """
 
+import dataclasses
 import secrets
 from collections.abc import Mapping
 from pathlib import Path
@@ -47,14 +49,13 @@ import pyproj
 
 from rupture_generator.errors import RuptureGeneratorError
 from rupture_generator.formats.srf import (
-    CellPlaces,
     Geography,
     RupturePoints,
-    cell_places,
     rupture_points,
     write_rupture,
 )
 from rupture_generator.geometry import Geometry
+from rupture_generator.geometry.crs import cell_lon_lat_strike
 from rupture_generator.rupture.generator import SegmentRupture
 from rupture_generator.rupture.pulses import Pulses, segment_pulses
 from rupture_generator.rupture.realisation import Hypocentre, Realisation
@@ -85,15 +86,8 @@ _COMPRESSION = {"zlib": True, "complevel": 4}
 _SAMPLE_CHUNK = 1 << 20
 """Samples per chunk of ``slip_rate_m_s``: 4 MiB, so a chunk compresses on its own
 and a reader of one cell's pulse decompresses little more than it needs."""
-_GEOGRAPHY = {
-    "lon_deg": "degree_east",
-    "lat_deg": "degree_north",
-    "depth_km": "km",
-    "strike_deg": "degree",
-    "dip_deg": "degree",
-}
-"""Each field of :class:`CellPlaces`, in its order, with its units."""
-_DERIVED = (*_GEOGRAPHY, "area_km2")
+_GEOGRAPHY = ("lon_deg", "lat_deg", "strike_deg")
+_DERIVED = (*_GEOGRAPHY, "dip_deg", "area_km2")
 _PULSES = ("pulse_offset", "pulse_samples", "slip_rate_m_s")
 _RESERVED_NAMES = frozenset({"", ".", "..", "segment", "parent"})
 """Names a segment's group cannot take: path components and the root's variables."""
@@ -121,19 +115,22 @@ def _segment(
         geometry.nodes,
         {"units": "km"},
     )
+    if geometry.displaced_from is not None:
+        variables["chart_nodes_km"] = (
+            ("node_dip", "node_strike", "axis"),
+            geometry.chart.nodes,
+            {"units": "km"},
+        )
     variables["centres_km"] = (_CELL + ("axis",), geometry.centres, {"units": "km"})
-    variables["roughness_km"] = (
-        ("node_dip", "node_strike", "axis"),
-        rupture.roughness_km,
-        {"units": "km"},
-    )
     variables["plane_cells"] = ("plane", np.asarray(geometry.plane_cells))
-    places = cell_places(transformer, rupture)
+    lon_deg, lat_deg, strike_deg = cell_lon_lat_strike(transformer, geometry)
     variables |= {
-        field: (_CELL, getattr(places, field), {"units": units})
-        for field, units in _GEOGRAPHY.items()
+        "lon_deg": (_CELL, lon_deg, {"units": "degree_east"}),
+        "lat_deg": (_CELL, lat_deg, {"units": "degree_north"}),
+        "strike_deg": (_CELL, strike_deg, {"units": "degree"}),
+        "dip_deg": (_CELL, geometry.dip_deg, {"units": "degree"}),
+        "area_km2": (_CELL, geometry.areas_km2, {"units": "km2"}),
     }
-    variables["area_km2"] = (_CELL, geometry.areas_km2, {"units": "km2"})
     offset, samples, rates = segment_pulses(name, rupture)
     variables |= {
         "pulse_offset": (_CELL, offset, {"units": "1"}),
@@ -252,7 +249,7 @@ def read_fields(path: Path | str) -> Realisation[SegmentRupture]:
     ------
     RuptureGeneratorError
         If the file lacks a segment, a variable :func:`write_fields` writes or its
-        ``format_version``, or its ``format_version`` is not :data:`FORMAT_VERSION`.
+        ``format_version``, or its ``format_version`` is later than :data:`FORMAT_VERSION`.
     OSError
         If reading the file fails.
     """
@@ -303,10 +300,10 @@ def _read(
                 f"{path} has no format_version; it is not a fields file"
             )
         version = int(root.attrs["format_version"])
-        if version != FORMAT_VERSION:
+        if not 1 <= version <= FORMAT_VERSION:
             raise RuptureGeneratorError(
                 f"{path} is a version {version} fields file, and this version of "
-                f"rupture-generator reads version {FORMAT_VERSION}"
+                f"rupture-generator reads up to version {FORMAT_VERSION}"
             )
         try:
             names = [str(name) for name in root["segment"].values]
@@ -323,6 +320,11 @@ def _read(
                     occupied=group["occupied"].values.astype(bool),
                     plane_cells=tuple(int(n) for n in group["plane_cells"].values),
                 )
+                if "chart_nodes_km" in group:
+                    chart = dataclasses.replace(
+                        geometry, nodes=group["chart_nodes_km"].values
+                    )
+                    geometry = dataclasses.replace(geometry, displaced_from=chart)
                 values: dict[str, Any] = {f: group[f].values for f in _FIELDS}
                 attrs = {k: float(v) for k, v in group.attrs.items()}
                 segments[name] = SegmentRupture(
@@ -330,12 +332,12 @@ def _read(
                     **values,
                     dt_s=attrs.pop("dt_s"),
                     beta=group["beta"].values if "beta" in group else None,
-                    roughness_km=group["roughness_km"].values,
                     statistics=attrs,
                 )
                 if stored:
                     pulses[name] = Pulses(*(group[v].values for v in _PULSES))
-                    geography[name] = CellPlaces(*(group[v].values for v in _GEOGRAPHY))
+                    lon, lat, strike = (group[v].values for v in _GEOGRAPHY)
+                    geography[name] = (lon, lat, strike)
             parents = (
                 {
                     name: str(parent) or None

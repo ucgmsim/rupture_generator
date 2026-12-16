@@ -25,7 +25,7 @@ import numpy as np
 
 from rupture_generator._kernels import JumpSearch, eikonal_solve
 from rupture_generator.errors import RuptureGeneratorError
-from rupture_generator.geometry import CellArray, Geometry, NodeArray
+from rupture_generator.geometry import CellArray, Geometry
 from rupture_generator.rupture.medium import Medium, rigidity_pa
 from rupture_generator.rupture.models import (
     MODELS,
@@ -82,7 +82,8 @@ class SegmentRupture:
     rise_time_s : CellArray
         Rise time, in seconds.
     rake_deg : CellArray
-        Rake, in degrees.
+        Rake from each cell's own strike, in degrees, as an SRF records it. The models
+        draw it on the sheet, and :meth:`Geometry.rake_from_strike` turns it.
     onset_s : CellArray
         When each subfault starts to move, in seconds from the hypocentre's onset.
     speed_km_s : CellArray
@@ -99,10 +100,6 @@ class SegmentRupture:
         The slip-rate sample interval, in seconds.
     beta : CellArray or None
         The pulse's rising fraction, or ``None`` for single-sample impulses.
-    roughness_km : NodeArray
-        Each node's displacement off the chart onto the rough fault,
-        ``(n_i+1, n_j+1, 3)`` in kilometres. :attr:`rough_geometry` is the displaced
-        chart.
     """
 
     geometry: Geometry
@@ -115,18 +112,12 @@ class SegmentRupture:
     density_g_cm3: CellArray
     dt_s: float
     beta: CellArray | None
-    roughness_km: NodeArray
     statistics: Mapping[str, float] = dataclasses.field(default_factory=dict)
 
     @property
     def rigidity_pa(self) -> CellArray:
         """CellArray: Rigidity in pascals, from the rock this segment read."""
         return rigidity_pa(self.shear_speed_km_s, self.density_g_cm3)
-
-    @property
-    def rough_geometry(self) -> Geometry:
-        """Geometry: The rough fault surface, the chart with every node displaced."""
-        return self.geometry.displaced(self.roughness_km)
 
 
 # --------------------------------------------------------------------- the front
@@ -229,10 +220,15 @@ def generate_segment(
 ) -> SegmentRupture:
     """Draw one segment's slip, rise time, rake, onset and roughness.
 
+    Every model reads the smooth chart. Roughness comes last and moves the chart's
+    nodes, and the rupture's geometry is then the rough fault. Its rake is turned to the
+    rough cells' strikes, and its slip shrinks evenly, by about half the mean square
+    slope, to keep the moment on the rough fault's larger area.
+
     The models come in a fixed order: slip, rise time, rake, speed, the onset
-    displacement, then roughness. ``rng`` spawns one generator per model in that
-    order, so a model's draws depend on ``rng`` alone and never on another model's
-    draws. Replacing one model leaves every other field it doesn't read bit-identical.
+    displacement, then roughness. ``rng`` spawns one generator per model in that order, so a model's
+    draws depend on ``rng`` alone and never on another model's draws. Replacing one
+    model leaves every other field it doesn't read bit-identical.
 
     The moment that rise time and the displacement follow is the slip's in this
     medium, which has to lie within :data:`MOMENT_MAGNITUDE_TOLERANCE` magnitude
@@ -307,7 +303,9 @@ def generate_segment(
         "finite, non-negative values",
     )
     rake = model.rake(context, streams["rake"])
-    rake_deg = check_cells(geometry, "rake", rake.values, np.isfinite, "finite values")
+    sheet_rake_deg = check_cells(
+        geometry, "rake", rake.values, np.isfinite, "finite values"
+    )
     speed = model.speed(context, slip, streams["speed"])
     speed_km_s = check_cells(
         geometry,
@@ -331,7 +329,7 @@ def generate_segment(
         )
 
     roughness = model.roughness(context, streams["roughness"])
-    roughness_km = check_cells(
+    displacement_km = check_cells(
         geometry,
         "roughness",
         roughness.values,
@@ -339,26 +337,30 @@ def generate_segment(
         "finite values",
         at_nodes=True,
     )
-    if roughness_km.shape != geometry.nodes.shape:
+    if displacement_km.shape != geometry.nodes.shape:
         raise RuptureGeneratorError(
-            f"roughness is shaped {roughness_km.shape}; it displaces the chart's "
+            f"roughness is shaped {displacement_km.shape}; it displaces the chart's "
             f"nodes, {geometry.nodes.shape}"
         )
+    fault = geometry
+    if displacement_km.any():
+        fault = geometry.displaced(displacement_km)
+        rough = dataclasses.replace(context, geometry=fault)
+        slip_m = slip_m * (moment_nm / rough.moment_nm(slip_m))
 
     travel_s = _travel_times(geometry, speed_km_s, seed)
     drawn = (slip, rise, rake, speed, perturbation, roughness)
     return SegmentRupture(
-        geometry=geometry,
+        geometry=fault,
         slip_m=slip_m,
         rise_time_s=rise_time_s,
-        rake_deg=rake_deg,
+        rake_deg=fault.rake_from_strike(sheet_rake_deg),
         onset_s=_blend_onset(travel_s, displacement_s, perturbation.blend_s, seed),
         speed_km_s=speed_km_s,
         shear_speed_km_s=context.shear_speed_km_s,
         density_g_cm3=context.density_g_cm3,
         dt_s=model.pulse.dt_s,
         beta=beta,
-        roughness_km=roughness_km,
         statistics={
             f"{name}.{key}": float(value)
             for name, model in zip(MODELS, drawn, strict=True)
@@ -500,7 +502,7 @@ def first_arrival(
     RuptureGeneratorError
         If either chart has no fault cells.
     """
-    departures, parent_km = parent.geometry.jump_cells(interior=model.interior)
+    departures, parent_km = parent.geometry.chart.jump_cells(interior=model.interior)
     landings, child_km = child.jump_cells(interior=model.interior)
     if departures[0].size == 0 or landings[0].size == 0:
         raise RuptureGeneratorError(

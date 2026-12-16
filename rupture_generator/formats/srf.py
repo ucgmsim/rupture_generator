@@ -13,11 +13,10 @@ chart has, writes only its occupied cells, in that order, as one row: ``ndip`` i
 and ``nstk`` counts them. The simulation codes read the points alone, so the header
 need not hold a grid.
 
-A point is its cell's centre on the rough fault surface, with that cell's strike and
-dip. Its strike is a true azimuth, free of the projection's grid convergence, and
-:meth:`Geometry.orientation_from` keeps it on the chart's side, where rake is measured.
-Its area is the chart's cell's, as the moment's is, and the plane headers describe the
-chart.
+Each point's strike is its cell's own, which
+:func:`~rupture_generator.geometry.crs.cell_lon_lat_strike` turns from
+:attr:`Geometry.strike` into a true azimuth, so no strike includes the projection's grid
+convergence. Each point's rake is measured from that strike.
 """
 
 import dataclasses
@@ -25,7 +24,6 @@ import itertools
 import secrets
 from collections.abc import Iterator, Mapping, Sequence
 from pathlib import Path
-from typing import NamedTuple
 
 import numpy as np
 import pyproj
@@ -33,7 +31,7 @@ import srf
 
 from rupture_generator.errors import RuptureGeneratorError
 from rupture_generator.geometry import CellArray, CellMask, Geometry, NodeArray
-from rupture_generator.geometry.crs import to_lon_lat, true_azimuth_deg
+from rupture_generator.geometry.crs import cell_lon_lat_strike, to_lon_lat
 from rupture_generator.geometry.geometry import bordering
 from rupture_generator.rupture.generator import SegmentRupture
 from rupture_generator.rupture.medium import rigidity_pa
@@ -46,57 +44,6 @@ CM2_PER_KM2 = 1.0e10
 
 NO_HYPOCENTRE = -999.0
 """``shyp`` and ``dhyp`` on a plane the rupture did not start on."""
-
-
-class CellPlaces(NamedTuple):
-    """Where each cell of a segment's rough fault lies and faces, ``(dip, strike)``.
-
-    Attributes
-    ----------
-    lon_deg, lat_deg : CellArray
-        Each cell centre's WGS84 longitude and latitude in degrees.
-    depth_km : CellArray
-        Each cell centre's depth in kilometres.
-    strike_deg : CellArray
-        Each cell's strike as a true azimuth in ``[0, 360)`` degrees.
-    dip_deg : CellArray
-        Each cell's dip in degrees, past 90 or under 0 where roughness tips the cell
-        over (:meth:`Geometry.orientation_from`).
-    """
-
-    lon_deg: CellArray
-    lat_deg: CellArray
-    depth_km: CellArray
-    strike_deg: CellArray
-    dip_deg: CellArray
-
-
-def cell_places(transformer: pyproj.Transformer, rupture: SegmentRupture) -> CellPlaces:
-    """Work out where each cell of a rough fault lies and faces.
-
-    Every cell of the chart gets values, occupied or not.
-
-    Parameters
-    ----------
-    transformer : pyproj.Transformer
-        Takes the chart's projected CRS, in metres, to WGS84 longitude and latitude.
-    rupture : SegmentRupture
-        The drawn segment.
-
-    Returns
-    -------
-    CellPlaces
-        The places, as an SRF records them.
-    """
-    rough = rupture.rough_geometry
-    strike, dip_deg = rough.orientation_from(rupture.geometry)
-    centres_km = rough.centres
-    return CellPlaces(
-        *to_lon_lat(transformer, centres_km[..., 0], centres_km[..., 1]),
-        centres_km[..., 2],
-        true_azimuth_deg(transformer, centres_km[..., :2], strike),
-        dip_deg,
-    )
 
 
 def _plane_slices(geometry: Geometry) -> list[slice]:
@@ -126,6 +73,7 @@ def _top_centre_km(nodes: NodeArray, occupied: CellMask) -> np.ndarray:
 def _planes(
     name: str,
     geometry: Geometry,
+    strike_deg: CellArray,
     hypocentre: Hypocentre | None,
     transformer: pyproj.Transformer,
 ) -> list[srf.Plane]:
@@ -158,9 +106,6 @@ def _planes(
     RuptureGeneratorError
         For a plane with no occupied cell, which has no fault to summarise.
     """
-    strike_deg = true_azimuth_deg(
-        transformer, geometry.centres[..., :2], geometry.strike
-    )
     arc_km = geometry.strike_arc_km
     width_km = float(geometry.dip_arc_km[-1])
     if hypocentre is not None:
@@ -237,7 +182,9 @@ def _plane_points(
     name: str,
     rupture: SegmentRupture,
     columns: slice,
-    places: CellPlaces,
+    lon_deg: CellArray,
+    lat_deg: CellArray,
+    strike_deg: CellArray,
     pulses: Pulses | None,
 ) -> tuple[srf.Points, srf.SlipRate]:
     """One plane's points and slip-rate rows, in SRF order and SRF units.
@@ -258,6 +205,7 @@ def _plane_points(
     def cells(field: CellArray) -> np.ndarray:
         return np.ascontiguousarray(field[:, columns][occupied])
 
+    lon, lat = cells(lon_deg), cells(lat_deg)
     slip_m = cells(rupture.slip_m)
     if pulses is None:
         row_offsets, rates = synthesise(
@@ -286,14 +234,14 @@ def _plane_points(
     slip_m = np.where(np.diff(row_offsets) > 0, slip_m, 0.0)
 
     points = srf.Points(
-        lon=single(cells(places.lon_deg)),
-        lat=single(cells(places.lat_deg)),
-        dep=single(cells(places.depth_km)),
-        stk=single(cells(places.strike_deg)),
-        dip=single(cells(places.dip_deg)),
+        lon=single(lon),
+        lat=single(lat),
+        dep=single(cells(geometry.centres[..., 2])),
+        stk=single(cells(strike_deg)),
+        dip=single(cells(geometry.dip_deg)),
         area=single(cells(geometry.areas_km2) * CM2_PER_KM2),
         tinit=single(cells(rupture.onset_s)),
-        dt=np.full(slip_m.size, dt_s, dtype=np.float32),
+        dt=np.full(lon.size, dt_s, dtype=np.float32),
         rake=single(cells(rupture.rake_deg)),
         slip1=single(slip_m * CM_PER_M),
         vs=single(cells(rupture.shear_speed_km_s) * CM_PER_KM),
@@ -305,8 +253,8 @@ def _plane_points(
     return points, slip_rate
 
 
-Geography = Mapping[str, CellPlaces]
-"""Each segment's cells' places, by name."""
+Geography = Mapping[str, tuple[CellArray, CellArray, CellArray]]
+"""Each segment's cell longitudes, latitudes and true strikes, in degrees, by name."""
 
 
 def _srf_parts(
@@ -317,8 +265,8 @@ def _srf_parts(
 ) -> tuple[list[srf.Plane], Iterator[tuple[srf.Points, srf.SlipRate]]]:
     """The plane headers of a realisation's SRF, and its planes' points in file order.
 
-    A segment missing from ``geography`` has its cells' places worked out from its
-    rough fault, and one missing from ``pulses`` has its pulses synthesised.
+    A segment missing from ``geography`` has its positions and strikes worked out
+    from its chart, and one missing from ``pulses`` has its pulses synthesised.
 
     Raises
     ------
@@ -333,18 +281,20 @@ def _srf_parts(
             check_pulses(name, stored, realisation[name].geometry)
     hypocentre = realisation.hypocentre
     planes: list[srf.Plane] = []
-    places: dict[str, CellPlaces] = dict(geography or {})
+    places: dict[str, tuple[CellArray, CellArray, CellArray]] = dict(geography or {})
     for name, rupture in realisation.items():
         if name not in places:
-            places[name] = cell_places(transformer, rupture)
+            places[name] = cell_lon_lat_strike(transformer, rupture.geometry)
         on_segment = hypocentre if hypocentre and hypocentre.segment == name else None
-        planes.extend(_planes(name, rupture.geometry, on_segment, transformer))
+        planes.extend(
+            _planes(name, rupture.geometry, places[name][2], on_segment, transformer)
+        )
 
     def points() -> Iterator[tuple[srf.Points, srf.SlipRate]]:
         for name, rupture in realisation.items():
             for columns in _plane_slices(rupture.geometry):
                 yield _plane_points(
-                    name, rupture, columns, places[name], pulses.get(name)
+                    name, rupture, columns, *places[name], pulses.get(name)
                 )
 
     return planes, points()
@@ -633,9 +583,9 @@ def rupture_points(
     pulses : Mapping of str to Pulses, optional
         Stored slip-rate pulses, by segment name. A segment missing from it has its
         pulses synthesised.
-    geography : Mapping of str to CellPlaces, optional
-        Stored places of the cells, by segment name. A segment missing from it has
-        them worked out from its rough fault.
+    geography : Mapping of str to tuple of np.ndarray, optional
+        Stored cell longitudes, latitudes and true strikes in degrees, by segment
+        name. A segment missing from it has them worked out from its chart.
 
     Returns
     -------
@@ -682,9 +632,7 @@ def rupture_points(
 
 __all__ = [
     "NO_HYPOCENTRE",
-    "CellPlaces",
     "RupturePoints",
-    "cell_places",
     "read_rupture",
     "rupture_points",
     "write_rupture",

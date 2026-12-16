@@ -82,6 +82,19 @@ def holed():
     return tilted(0.0, 45.0, occupied=occupied)[0]
 
 
+def slip_vectors(chart, rake_deg):
+    """Each cell's slip, east, north and up, for one rake on the sheet.
+
+    Worked out from the strike, dip and rake an SRF records, as its readers do: the
+    hanging wall's, up dip at 90 degrees.
+    """
+    (east, north), dip = np.moveaxis(chart.strike, -1, 0), np.radians(chart.dip_deg)
+    rake = np.radians(chart.rake_from_strike(np.full(chart.cells, float(rake_deg))))
+    along = np.stack([east, north, np.zeros_like(east)], -1)
+    up_dip = np.stack([-np.cos(dip) * north, np.cos(dip) * east, np.sin(dip)], -1)
+    return np.cos(rake)[..., None] * along + np.sin(rake)[..., None] * up_dip
+
+
 def srf_body(path: Path) -> bytes:
     """An SRF's bytes without its header comments, which hold the run's record."""
     with path.open("rb") as handle:

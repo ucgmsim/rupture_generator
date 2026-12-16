@@ -48,7 +48,6 @@ def test_the_reader_restores_the_realisation(fields_path, ruptures):
         back = restored[name]
         np.testing.assert_array_equal(back.geometry.nodes, rupture.geometry.nodes)
         assert back.geometry.plane_cells == rupture.geometry.plane_cells
-        np.testing.assert_array_equal(back.roughness_km, rupture.roughness_km)
         np.testing.assert_array_equal(back.slip_m, rupture.slip_m)
         np.testing.assert_array_equal(back.speed_km_s, rupture.speed_km_s)
         assert back.beta is not None
