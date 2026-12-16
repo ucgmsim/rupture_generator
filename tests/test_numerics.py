@@ -29,7 +29,7 @@ from rupture_generator.sampling.field import (
     sampler,
 )
 
-from .conftest import NZTM, ORIGIN_KM, holed, tilted
+from .conftest import NZTM, ORIGIN_KM, holed, slip_vectors, tilted
 
 TRACE = [[172.0, -42.0], [172.3, -41.8], [172.7, -41.7]]
 
@@ -343,16 +343,6 @@ def test_the_doubly_truncated_normal_approaches_the_truncated_exponential():
     assert 0.0 < 0.9 - _doubly_truncated_normal_ceiling(maximum) < 5e-4
 
 
-def _slip(chart, rake_deg):
-    """Each cell's slip, east, north and up, off its strike, dip and rake, as a reader
-    of the SRF works it out: the hanging wall's, up dip at 90 degrees."""
-    (east, north), dip = np.moveaxis(chart.strike, -1, 0), np.radians(chart.dip_deg)
-    rake = np.radians(chart.rake_from_strike(np.full(chart.cells, float(rake_deg))))
-    along = np.stack([east, north, np.zeros_like(east)], -1)
-    up_dip = np.stack([-np.cos(dip) * north, np.cos(dip) * east, np.sin(dip)], -1)
-    return np.cos(rake)[..., None] * along + np.sin(rake)[..., None] * up_dip
-
-
 def _profile(dips_deg):
     """A chart striking north, one row of 1 km cells per dip, downward dips positive to
     the east."""
@@ -395,14 +385,26 @@ def test_slip_follows_the_sheet_over_a_flat_that_dips_back(rake_deg, reverse):
         -1,
     )
     np.testing.assert_allclose(
-        _slip(chart, rake_deg), np.repeat(expected[:, None], 3, axis=1), atol=1e-9
+        slip_vectors(chart, rake_deg),
+        np.repeat(expected[:, None], 3, axis=1),
+        atol=1e-9,
     )
 
 
 @pytest.mark.parametrize("rake_deg", [0.0, 35.0, 90.0, 180.0])
 def test_past_vertical_the_hanging_wall_is_the_sheets_other_side(rake_deg):
     chart = _profile(np.array([80.0, 85.0, 95.0]))
-    slip = _slip(chart, rake_deg)
+    slip = slip_vectors(chart, rake_deg)
     dip, rake = np.radians(95.0), np.radians(rake_deg)
     sheet = [-np.sin(rake) * np.cos(dip), np.cos(rake), np.sin(rake) * np.sin(dip)]
     np.testing.assert_allclose(slip[2], np.tile(np.negative(sheet), (3, 1)), atol=1e-9)
+
+
+@given(st.floats(-180.0, 180.0))
+def test_the_sheets_rake_comes_back_from_strikes(rake_deg):
+    # A flat that dips back turns strike round, and passing vertical mirrors the rake.
+    for dips_deg in ([55.0, 0.0, -5.0, 35.0], [80.0, 85.0, 95.0]):
+        chart = _profile(np.array(dips_deg))
+        rakes = np.full(chart.cells, rake_deg)
+        back = chart.rake_on_sheet(chart.rake_from_strike(rakes))
+        assert back == pytest.approx(rakes, abs=1e-9)

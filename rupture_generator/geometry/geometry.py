@@ -243,6 +243,28 @@ class Geometry:
         east = np.broadcast_to([1.0, 0.0], direction.shape)
         return np.divide(direction, size, out=east.copy(), where=size > 0)
 
+    def _sheet_axes(self) -> tuple[CellArray, CellArray]:
+        """Each cell's sign and offset in ``from_strike = offset_deg + sign * on_sheet``."""
+        p = self.nodes
+        axis = p[:-1, 1:] - p[:-1, :-1] + p[1:, 1:] - p[1:, :-1]
+        normal = self._diagonal_normals
+        east, north = self.strike[..., 0], self.strike[..., 1]
+        dip = np.radians(self.dip_deg)
+        # Whether the chart's normal points into strike's hanging wall: up, and to the
+        # right of strike.
+        side = np.where(
+            normal[..., 0] * north - normal[..., 1] * east < normal[..., 2], -1.0, 1.0
+        )
+        sheet = -1.0 if np.sum(side * self.areas_km2, where=self.occupied) < 0 else 1.0
+        along = axis[..., 0] * east + axis[..., 1] * north
+        up_dip = (
+            np.cos(dip) * (axis[..., 1] * east - axis[..., 0] * north)
+            - np.sin(dip) * axis[..., 2]
+        )
+        offset_deg = np.degrees(np.arctan2(sheet * up_dip, sheet * along))
+        sign = side * sheet
+        return sign, offset_deg + np.where(sign < 0.0, 180.0, 0.0)
+
     def rake_from_strike(self, rake_deg: CellArray) -> CellArray:
         """Turn rakes measured on the sheet into rakes from each cell's own strike.
 
@@ -269,34 +291,27 @@ class Geometry:
         CellArray
             Rakes from :attr:`strike` in degrees, which aren't wrapped.
         """
-        p = self.nodes * np.array([1.0, 1.0, -1.0])
-        axis = p[:-1, 1:] - p[:-1, :-1] + p[1:, 1:] - p[1:, :-1]
-        up_chart = p[:-1, :-1] - p[1:, :-1] + p[:-1, 1:] - p[1:, 1:]
-        normal = np.cross(axis, up_chart)
-        length = np.linalg.norm(normal, axis=-1, keepdims=True)
-        normal = np.divide(normal, length, out=np.zeros_like(normal), where=length > 0)
-        east, north = self.strike[..., 0], self.strike[..., 1]
-        # The normal into strike's hanging wall points up and to the right of strike.
-        side = np.where(
-            normal[..., 0] * north - normal[..., 1] * east + normal[..., 2] < 0.0,
-            -1.0,
-            1.0,
-        )
-        sheet = -1.0 if np.sum(side * self.areas_km2, where=self.occupied) < 0 else 1.0
-        # Up dip is that normal crossed with strike.
-        up_dip = side[..., None] * np.stack(
-            [
-                -normal[..., 2] * north,
-                normal[..., 2] * east,
-                normal[..., 0] * north - normal[..., 1] * east,
-            ],
-            axis=-1,
-        )
-        along = axis[..., 0] * east + axis[..., 1] * north
-        offset_deg = np.degrees(
-            np.arctan2(sheet * np.sum(axis * up_dip, axis=-1), sheet * along)
-        )
-        return offset_deg + np.where(side == sheet, rake_deg, 180.0 - rake_deg)
+        sign, offset_deg = self._sheet_axes()
+        return offset_deg + sign * rake_deg
+
+    def rake_on_sheet(self, rake_deg: CellArray) -> CellArray:
+        """Turn rakes from each cell's own strike into rakes measured on the sheet.
+
+        The inverse of :meth:`rake_from_strike`, for reading the rake a model drew
+        back from a rupture.
+
+        Parameters
+        ----------
+        rake_deg : CellArray
+            Rakes from :attr:`strike` in degrees, ``(n_i, n_j)``.
+
+        Returns
+        -------
+        CellArray
+            Rakes on the sheet in degrees, which aren't wrapped.
+        """
+        sign, offset_deg = self._sheet_axes()
+        return sign * (rake_deg - offset_deg)
 
     @functools.cached_property
     def spacing_km(self) -> tuple[float, float]:

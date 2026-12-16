@@ -21,7 +21,7 @@ from rupture_generator.rupture.source import (
     moment_from_magnitude,
 )
 
-from .conftest import CFM, EXAMPLE, NZTM
+from .conftest import CFM, EXAMPLE, NZTM, slip_vectors
 
 EXAMPLES = EXAMPLE.parent
 
@@ -267,12 +267,8 @@ def test_ventura_slips_up_its_sheet_where_the_flat_dips_back():
         loaded, geometry=dataclasses.replace(loaded.geometry, spacing_km=1.0)
     )
     chart = rupture_config.build(loaded).realisation["Ventura"]
-    strike, dip = chart.strike, np.radians(chart.dip_deg)
-    rake = np.radians(chart.rake_from_strike(np.full(chart.cells, 90.0)))
-    # Plan components of slip, from the strike, dip and rake an SRF records.
-    right = np.stack([strike[..., 1], -strike[..., 0]], -1)
-    slip = np.cos(rake)[..., None] * strike
-    slip -= (np.sin(rake) * np.cos(dip))[..., None] * right
+    slip = slip_vectors(chart, 90.0)[..., :2]
+    right = np.stack([chart.strike[..., 1], -chart.strike[..., 0]], -1)
     up_chart = (chart.nodes[:-1, :-1] - chart.nodes[1:, :-1])[..., :2]
     on_fault = chart.occupied
     against_strike = np.sum(-right * up_chart, axis=-1) < 0.0
