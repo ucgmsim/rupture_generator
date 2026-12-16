@@ -39,6 +39,7 @@ import scipy as sp
 
 from rupture_generator.errors import RuptureGeneratorError
 from rupture_generator.geometry import CellArray, CellMask, Geometry, NodeArray
+from rupture_generator.geometry.geometry import bordering
 from rupture_generator.rupture.medium import (
     SpatialField,
     constant_field,
@@ -1185,12 +1186,12 @@ class CorrelatedPerturbation:
 # ------------------------------------------------------------------- roughness
 
 
-def _detrended(surface: np.ndarray) -> np.ndarray:
-    """A node field with its least-squares plane in ``(i, j)`` removed."""
+def _detrended(surface: np.ndarray, fault: np.ndarray) -> np.ndarray:
+    """A node field less the plane in ``(i, j)`` that fits it best on the fault."""
     i, j = np.indices(surface.shape)
-    design = np.stack([np.ones(surface.size), i.ravel(), j.ravel()], axis=1)
-    plane, *_ = np.linalg.lstsq(design, surface.ravel())
-    return surface - (design @ plane).reshape(surface.shape)
+    design = np.stack([np.ones_like(surface), i, j], axis=-1)
+    plane, *_ = np.linalg.lstsq(design[fault], surface[fault])
+    return surface - design @ plane
 
 
 @dataclasses.dataclass(frozen=True)
@@ -1262,13 +1263,14 @@ class SelfAffineRoughness:
         Returns
         -------
         Drawn
-            Each node's displacement in kilometres, and the offset's standard
-            deviation over the nodes as ``rms_km``.
+            Each node's displacement in kilometres, zero where no fault cell borders
+            the node, and the offset's standard deviation over the fault's nodes as
+            ``rms_km``.
 
         Raises
         ------
         RuptureGeneratorError
-            If a chart with a horizontal node asks to keep depth: no horizontal
+            If a fault with a horizontal node asks to keep depth: no horizontal
             move takes that node off its plane.
         """
         geometry = context.geometry
@@ -1277,19 +1279,22 @@ class SelfAffineRoughness:
         noise = embed(self.noise, geometry, context.source.magnitude, at_nodes=True)
         surface, _ = noise.draw(rng)
         scale_km = self.amplitude_ratio * self.maximum_wavelength_km
-        offset_km = scale_km * _detrended(surface)
+        fault = bordering(geometry.occupied, (0, 1))
+        offset_km = scale_km * _detrended(surface, fault)
         normal = geometry.node_normals
         direction = normal
         if self.keep_depth:
             direction = normal * np.array([1.0, 1.0, 0.0])
             reach = np.sum(direction * normal, axis=-1, keepdims=True)
-            if not np.all(reach > 0.0):
+            if not np.all(reach[fault] > 0.0):
                 raise RuptureGeneratorError(
                     "a horizontal node can't keep its depth and leave the chart"
                 )
-            direction = direction / reach
+            direction = np.divide(
+                direction, reach, out=np.zeros_like(direction), where=reach > 0.0
+            )
         return Drawn(
-            offset_km[..., None] * direction, {"rms_km": float(offset_km.std())}
+            offset_km[..., None] * direction, {"rms_km": float(offset_km[fault].std())}
         )
 
 

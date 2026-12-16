@@ -41,10 +41,11 @@ jobs:
       - name: Build wheels
         uses: pypa/cibuildwheel@v4.1.0
         env:
-          # requires-python is >=3.14.
-          CIBW_BUILD: cp314-*
-          CIBW_PRERELEASE_PYTHONS: "True"
-          CIBW_SKIP: "*-musllinux_*"
+          # No CIBW_BUILD: cibuildwheel then builds every CPython that
+          # requires-python in pyproject.toml allows, so the wheels cannot
+          # drift from it. The free-threaded builds (cp314t) are skipped
+          # because nothing tests the kernels without the GIL.
+          CIBW_SKIP: "*-musllinux_* cp3??t-*"
           CIBW_ARCHS_MACOS: "x86_64 arm64"
           CIBW_ARCHS_LINUX: "x86_64"
           CIBW_ARCHS_WINDOWS: "AMD64"

@@ -230,9 +230,9 @@ def generate_segment(
     """Draw one segment's slip, rise time, rake, onset and roughness.
 
     The models come in a fixed order: slip, rise time, rake, speed, the onset
-    displacement, then roughness. ``rng`` spawns one generator per model in that order, so a model's
-    draws depend on ``rng`` alone and never on another model's draws. Replacing one
-    model leaves every other field it doesn't read bit-identical.
+    displacement, then roughness. ``rng`` spawns one generator per model in that
+    order, so a model's draws depend on ``rng`` alone and never on another model's
+    draws. Replacing one model leaves every other field it doesn't read bit-identical.
 
     The moment that rise time and the displacement follow is the slip's in this
     medium, which has to lie within :data:`MOMENT_MAGNITUDE_TOLERANCE` magnitude

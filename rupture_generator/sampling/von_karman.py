@@ -36,6 +36,8 @@ class VonKarman:
         """Evaluate the correlation at a lag in correlation lengths.
 
         At zero lag the formula reads 0/0, and the correlation takes its limit, 1.
+        The correlation is even in the lag, takes its limit 0 at an infinite lag,
+        and is NaN at a NaN lag.
 
         Parameters
         ----------
@@ -47,9 +49,10 @@ class VonKarman:
         np.ndarray
             The correlation at each lag.
         """
-        lag = np.asarray(lag, dtype=np.float64)
-        correlation = np.ones_like(lag)
-        away = lag > 0.0
+        lag = np.abs(np.asarray(lag, dtype=np.float64))
+        correlation = np.where(np.isnan(lag), np.nan, 1.0)
+        correlation[np.isinf(lag)] = 0.0
+        away = (lag > 0.0) & np.isfinite(lag)
         scaled = lag[away]
         away_correlation = sp.special.kv(self.hurst, scaled)
         away_correlation *= scaled**self.hurst

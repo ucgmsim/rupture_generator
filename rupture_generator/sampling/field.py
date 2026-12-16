@@ -90,10 +90,15 @@ def _decay_length(correlation: Correlation, tolerance: float) -> float:
                 f"the correlation function has not decayed below {tolerance:.0e} by "
                 f"{upper:.0e} correlation lengths"
             )
+    # A correlation already below the tolerance at half a length needs the bracket
+    # moved down. This stops, since a correlation is 1 at lag 0.
+    lower = upper / 2.0
+    while correlation(np.array([lower]))[0] <= tolerance:
+        upper, lower = lower, lower / 2.0
     return float(
         sp.optimize.brentq(
             lambda lag: correlation(np.array([lag]))[0] - tolerance,
-            upper / 2.0,
+            lower,
             upper,
         )
     )
@@ -297,9 +302,12 @@ def sampler(
     amplitudes = np.array([amplitudes for amplitudes, _ in embedded])
     amplitudes.setflags(write=False)
     mirror = np.outer(*(_mirror_weights(extent) for extent in padded))
+    # ikl,jkl,kl -> ij: the Gram matrix of the fields' amplitudes, each product
+    # summed over the padded cells with the mirror weights.
     cross = np.einsum("ikl,jkl,kl->ij", amplitudes, amplitudes, mirror)
     cross /= padded[0] * padded[1]
     gains /= np.sqrt(power)
+    # ikl,ij,jkl -> kl: per cell, the quadratic form of the gains with ``cross``.
     variance = np.einsum("ikl,ij,jkl->kl", gains, cross, gains)
     return Sampler(grid.shape, padded, amplitudes, gains / np.sqrt(variance))
 

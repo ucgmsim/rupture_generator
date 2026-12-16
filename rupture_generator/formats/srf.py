@@ -8,40 +8,95 @@ and latitude.
 
 Every plane of every segment is one SRF plane, in the order :func:`generate` drew the
 segments. Its points run down dip in rows, with the along-strike index varying first,
-as the format orders them. A plane's strike is the geodesic azimuth along its top
-edge, so the projection's grid convergence never reaches the file.
+as the format orders them. A plane with cells off the fault, as a curved surface's
+chart has, writes only its occupied cells, in that order, as one row: ``ndip`` is 1
+and ``nstk`` counts them. The simulation codes read the points alone, so the header
+need not hold a grid.
 
 A point is its cell's centre on the rough fault surface, with that cell's strike and
-dip. The header keeps the chart's plane, and area stays the chart's cell's, as the
-moment does.
+dip. Its strike is a true azimuth, free of the projection's grid convergence, and
+:meth:`Geometry.orientation_from` keeps it on the chart's side, where rake is measured.
+Its area is the chart's cell's, as the moment's is, and the plane headers describe the
+chart.
 """
 
 import dataclasses
 import itertools
 import secrets
-from collections.abc import Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from pathlib import Path
+from typing import NamedTuple
 
 import numpy as np
 import pyproj
 import srf
 
-from rupture_generator._kernels import synthesise_pulses
 from rupture_generator.errors import RuptureGeneratorError
-from rupture_generator.geometry import CellArray, Geometry, NodeArray
+from rupture_generator.geometry import CellArray, CellMask, Geometry, NodeArray
+from rupture_generator.geometry.crs import to_lon_lat, true_azimuth_deg
+from rupture_generator.geometry.geometry import bordering
 from rupture_generator.rupture.generator import SegmentRupture
 from rupture_generator.rupture.medium import rigidity_pa
+from rupture_generator.rupture.pulses import Pulses, check_pulses, synthesise
 from rupture_generator.rupture.realisation import Hypocentre, Realisation
 
 CM_PER_M = 100.0
 CM_PER_KM = 1.0e5
 CM2_PER_KM2 = 1.0e10
-M_PER_KM = 1000.0
 
 NO_HYPOCENTRE = -999.0
 """``shyp`` and ``dhyp`` on a plane the rupture did not start on."""
 
-_GEOD = pyproj.Geod(ellps="WGS84")
+
+class CellPlaces(NamedTuple):
+    """Where each cell of a segment's rough fault lies and faces, ``(dip, strike)``.
+
+    Attributes
+    ----------
+    lon_deg, lat_deg : CellArray
+        Each cell centre's WGS84 longitude and latitude in degrees.
+    depth_km : CellArray
+        Each cell centre's depth in kilometres.
+    strike_deg : CellArray
+        Each cell's strike as a true azimuth in ``[0, 360)`` degrees.
+    dip_deg : CellArray
+        Each cell's dip in degrees, past 90 or under 0 where roughness tips the cell
+        over (:meth:`Geometry.orientation_from`).
+    """
+
+    lon_deg: CellArray
+    lat_deg: CellArray
+    depth_km: CellArray
+    strike_deg: CellArray
+    dip_deg: CellArray
+
+
+def cell_places(transformer: pyproj.Transformer, rupture: SegmentRupture) -> CellPlaces:
+    """Work out where each cell of a rough fault lies and faces.
+
+    Every cell of the chart gets values, occupied or not.
+
+    Parameters
+    ----------
+    transformer : pyproj.Transformer
+        Takes the chart's projected CRS, in metres, to WGS84 longitude and latitude.
+    rupture : SegmentRupture
+        The drawn segment.
+
+    Returns
+    -------
+    CellPlaces
+        The places, as an SRF records them.
+    """
+    rough = rupture.rough_geometry
+    strike, dip_deg = rough.orientation_from(rupture.geometry)
+    centres_km = rough.centres
+    return CellPlaces(
+        *to_lon_lat(transformer, centres_km[..., 0], centres_km[..., 1]),
+        centres_km[..., 2],
+        true_azimuth_deg(transformer, centres_km[..., :2], strike),
+        dip_deg,
+    )
 
 
 def _plane_slices(geometry: Geometry) -> list[slice]:
@@ -50,101 +105,145 @@ def _plane_slices(geometry: Geometry) -> list[slice]:
     return [slice(int(a), int(b)) for a, b in itertools.pairwise(edges)]
 
 
-def _to_lon_lat(
-    transformer: pyproj.Transformer, east_km: np.ndarray, north_km: np.ndarray
-) -> tuple[np.ndarray, np.ndarray]:
-    lon, lat = transformer.transform(east_km * M_PER_KM, north_km * M_PER_KM)
-    return np.asarray(lon), np.asarray(lat)
+def _top_centre_km(nodes: NodeArray, occupied: CellMask) -> np.ndarray:
+    """The point halfway along the top outline of a plane's occupied cells, in plan.
+
+    The outline runs along the top edge of each column's shallowest occupied cell, in
+    column order, joined from one column to the next.
+    """
+    columns = np.flatnonzero(occupied.any(axis=0))
+    rows = occupied[:, columns].argmax(axis=0)
+    corners = np.stack([nodes[rows, columns], nodes[rows, columns + 1]], axis=1)
+    outline = corners.reshape(-1, 3)[:, :2]
+    steps_km = np.linalg.norm(np.diff(outline, axis=0), axis=-1)
+    arc_km = np.concatenate([[0.0], np.cumsum(steps_km)])
+    half_km = 0.5 * arc_km[-1]
+    k = min(int(np.searchsorted(arc_km, half_km, side="right")) - 1, len(steps_km) - 1)
+    fraction = (half_km - arc_km[k]) / steps_km[k] if steps_km[k] > 0 else 0.0
+    return outline[k] + fraction * (outline[k + 1] - outline[k])
 
 
 def _planes(
+    name: str,
     geometry: Geometry,
     hypocentre: Hypocentre | None,
     transformer: pyproj.Transformer,
-) -> tuple[list[srf.Plane], list[float]]:
-    """One header per plane, and each plane's strike for its points.
+) -> list[srf.Plane]:
+    """One header per plane, summarising the plane's occupied cells.
 
-    A header describes the plane in its own coordinates, the parallelogram hung toward
-    the dip direction rather than a rectangle: ``len`` runs along its top edge and
-    ``wid`` down its sheared side, and ``dip`` is the true dip its points record. In an
-    SRF the points record the geometry and the plane headers only summarise it, so a
-    header need not describe a rectangle.
+    A header's ``dtop`` is the shallowest depth of an occupied cell's node, and its
+    centre lies halfway along the occupied cells' top outline. Its ``dip`` is their
+    mean dip and its ``stk`` their circular mean strike. ``nstk`` and
+    ``ndip`` count every cell, as the points do, and ``len`` and ``wid`` are the
+    chart's own extents along its top row and first column, so ``len / nstk`` and
+    ``wid / ndip`` are the steps between points. In an SRF the points record the
+    geometry and the plane headers only summarise it, so a header need not describe a
+    rectangle.
+
+    A plane with cells off the fault is one row of its occupied cells instead.
+    ``len / nstk`` and ``wid`` are then their mean steps along strike and down dip,
+    and ``shyp`` names the hypocentre's cell, at its centre, with ``dhyp`` half of
+    ``wid``.
 
     ``hypocentre`` is the realisation's if it lies on this segment. The plane holding
-    it gets a ``shyp`` and ``dhyp`` in those same coordinates, along the top edge from
-    its centre and down the sheared side, and every other plane gets neither.
+    it gets a ``shyp`` and ``dhyp`` in the chart's coordinates, along the top row from
+    the plane's middle and down the first column, and every other plane gets neither.
+    A reader places them in steps of ``len / nstk`` and ``wid / ndip``, so each is
+    the hypocentre's fractional cell index times that step. Off the fault a curved
+    chart's top row and first column step unevenly, and the distances along them
+    would name another cell.
+
+    Raises
+    ------
+    RuptureGeneratorError
+        For a plane with no occupied cell, which has no fault to summarise.
     """
+    strike_deg = true_azimuth_deg(
+        transformer, geometry.centres[..., :2], geometry.strike
+    )
     arc_km = geometry.strike_arc_km
     width_km = float(geometry.dip_arc_km[-1])
-    headers, strikes = [], []
-    for columns, plane in zip(
-        _plane_slices(geometry), geometry.plane_nodes(), strict=True
-    ):
-        start_km, end_km = float(arc_km[columns.start]), float(arc_km[columns.stop])
-        (lon0, lon1), (lat0, lat1) = _to_lon_lat(
-            transformer, plane[0, [0, -1], 0], plane[0, [0, -1], 1]
+    if hypocentre is not None:
+        strike_cells = float(
+            np.interp(hypocentre.strike_km, arc_km, np.arange(arc_km.size))
         )
-        strike_deg, _, _ = _GEOD.inv(lon0, lat0, lon1, lat1)
-        strike_deg %= 360.0
-        centre_lon, centre_lat = _to_lon_lat(
-            transformer, plane[0, [0, -1], 0].mean(), plane[0, [0, -1], 1].mean()
+        dip_cells = float(
+            np.interp(
+                hypocentre.dip_km, geometry.dip_arc_km, np.arange(geometry.cells[0] + 1)
+            )
+        )
+    headers = []
+    for number, (columns, plane) in enumerate(
+        zip(_plane_slices(geometry), geometry.plane_nodes(), strict=True)
+    ):
+        occupied = geometry.occupied[:, columns]
+        if not occupied.any():
+            raise RuptureGeneratorError(
+                f"{name}: plane {number} has no occupied cell, so no fault for an SRF "
+                "plane header to summarise"
+            )
+        start_km, end_km = float(arc_km[columns.start]), float(arc_km[columns.stop])
+        centre_lon, centre_lat = to_lon_lat(
+            transformer, *_top_centre_km(plane, occupied)
+        )
+        azimuth_rad = np.radians(strike_deg[:, columns][occupied])
+        mean_strike_deg = np.degrees(
+            np.arctan2(np.sin(azimuth_rad).sum(), np.cos(azimuth_rad).sum())
         )
         on_plane = hypocentre is not None and start_km <= hypocentre.strike_km <= end_km
+        if occupied.all():
+            nstk, ndip = columns.stop - columns.start, geometry.cells[0]
+            length_km, wid_km = end_km - start_km, width_km
+            shyp, dhyp = (
+                (
+                    ((strike_cells - columns.start) / nstk - 0.5) * length_km,
+                    dip_cells / ndip * wid_km,
+                )
+                if on_plane
+                else (NO_HYPOCENTRE, NO_HYPOCENTRE)
+            )
+        else:
+            nstk, ndip = int(occupied.sum()), 1
+            along = np.linalg.norm(np.diff(plane, axis=1), axis=-1)
+            down = np.linalg.norm(np.diff(plane, axis=0), axis=-1)
+            length_km = nstk * float((0.5 * (along[:-1] + along[1:]))[occupied].mean())
+            wid_km = float((0.5 * (down[:, :-1] + down[:, 1:]))[occupied].mean())
+            shyp, dhyp = NO_HYPOCENTRE, NO_HYPOCENTRE
+            if on_plane and hypocentre is not None:
+                i, j = geometry.cell_at(hypocentre.strike_km, hypocentre.dip_km)
+                k = int(occupied[:i].sum() + occupied[i, : j - columns.start].sum())
+                shyp, dhyp = ((k + 0.5) / nstk - 0.5) * length_km, 0.5 * wid_km
         headers.append(
             srf.Plane(
                 elon=float(centre_lon),
                 elat=float(centre_lat),
-                nstk=columns.stop - columns.start,
-                ndip=geometry.cells[0],
-                len=end_km - start_km,
-                wid=width_km,
-                stk=strike_deg,
-                dip=float(geometry.dip_deg[:, columns].mean()),
-                dtop=float(plane[0, 0, 2]),
-                shyp=(
-                    hypocentre.strike_km - 0.5 * (start_km + end_km)
-                    if on_plane
-                    else NO_HYPOCENTRE
-                ),
-                dhyp=hypocentre.dip_km if on_plane else NO_HYPOCENTRE,
+                nstk=nstk,
+                ndip=ndip,
+                len=length_km,
+                wid=wid_km,
+                stk=float(mean_strike_deg % 360.0),
+                dip=float(geometry.dip_deg[:, columns][occupied].mean()),
+                dtop=float(plane[..., 2][bordering(occupied, (0, 1))].min()),
+                shyp=shyp,
+                dhyp=dhyp,
             )
         )
-        strikes.append(strike_deg)
         if on_plane:
             hypocentre = None
-    return headers, strikes
-
-
-def _rough_cells(rupture: SegmentRupture) -> tuple[NodeArray, CellArray, CellArray]:
-    """Each cell of the rough surface: its centre, its turn off the chart's strike, dip.
-
-    The turn is the angle the cell's normal turns through about the vertical, which
-    grid convergence leaves alone. A cell whose normal has turned back on the
-    chart's has rolled over: genslip v5.6.3 then turns the strike back by 180 degrees
-    and gives the dip a negative sign, which keeps the rake's sense of slip.
-    """
-    chart, rough = rupture.geometry, rupture.rough_geometry
-    # Up, or horizontal, as the chart's: positions are depth positive down.
-    up = np.where(chart.normals[..., 2:] > 0.0, -1.0, 1.0)
-    flat, tilted = up * chart.normals, up * rough.normals
-    dot = np.sum(flat[..., :2] * tilted[..., :2], axis=-1)
-    cross = flat[..., 0] * tilted[..., 1] - flat[..., 1] * tilted[..., 0]
-    rolled = np.where(dot < 0.0, -1.0, 1.0)
-    # Azimuths run clockwise, and the cross product's angle anticlockwise.
-    turn_deg = -np.degrees(np.arctan2(rolled * cross, rolled * dot))
-    dip_deg = rolled * np.degrees(np.arccos(np.clip(-tilted[..., 2], -1.0, 1.0)))
-    return rough.centres, turn_deg, dip_deg
+    return headers
 
 
 def _plane_points(
     name: str,
     rupture: SegmentRupture,
-    rough: tuple[NodeArray, CellArray, CellArray],
     columns: slice,
-    strike_deg: float,
-    transformer: pyproj.Transformer,
+    places: CellPlaces,
+    pulses: Pulses | None,
 ) -> tuple[srf.Points, srf.SlipRate]:
     """One plane's points and slip-rate rows, in SRF order and SRF units.
+
+    Only the plane's occupied cells, which is all of them on a plane without holes.
+    The rows are ``pulses``' where given, and synthesised otherwise.
 
     Raises
     ------
@@ -154,47 +253,101 @@ def _plane_points(
     """
     geometry, dt_s, beta = rupture.geometry, rupture.dt_s, rupture.beta
 
-    def cells(field: CellArray) -> np.ndarray:
-        return np.ascontiguousarray(field[:, columns]).ravel()
+    occupied = geometry.occupied[:, columns]
 
-    centres, turn_deg, dip_deg = rough
-    centres = centres[:, columns]
-    lon, lat = _to_lon_lat(
-        transformer, centres[..., 0].ravel(), centres[..., 1].ravel()
-    )
-    slip_m, rise_s = cells(rupture.slip_m), cells(rupture.rise_time_s)
-    try:
-        row_offsets, rates = synthesise_pulses(
-            slip_m, rise_s, dt_s, None if beta is None else cells(beta)
+    def cells(field: CellArray) -> np.ndarray:
+        return np.ascontiguousarray(field[:, columns][occupied])
+
+    slip_m = cells(rupture.slip_m)
+    if pulses is None:
+        row_offsets, rates = synthesise(
+            name,
+            slip_m,
+            cells(rupture.rise_time_s),
+            dt_s,
+            None if beta is None else cells(beta),
         )
-    except ValueError as error:
-        raise RuptureGeneratorError(f"{name}: {error}") from error
+    else:
+        starts = pulses.offset[:, columns][occupied]
+        counts = pulses.samples[:, columns][occupied]
+        row_offsets = np.concatenate([[0], np.cumsum(counts)])
+        # Each sample's index in the stored rows: its row's start, plus how far
+        # into its row it lies.
+        within = np.arange(row_offsets[-1]) - np.repeat(row_offsets[:-1], counts)
+        rates = np.asarray(pulses.slip_rate_m_s, dtype=np.float32)[
+            np.repeat(starts, counts) + within
+        ]
 
     def single(values: np.ndarray) -> np.ndarray:
         return np.asarray(values, dtype=np.float32)
 
     # The kernel leaves the pulse empty where slip is too small to resolve. The file
-    # records that point as not slipping.
+    # records a point with an empty pulse as not slipping.
     slip_m = np.where(np.diff(row_offsets) > 0, slip_m, 0.0)
 
     points = srf.Points(
-        lon=single(lon),
-        lat=single(lat),
-        dep=single(centres[..., 2].ravel()),
-        stk=single((strike_deg + cells(turn_deg)) % 360.0),
-        dip=single(cells(dip_deg)),
+        lon=single(cells(places.lon_deg)),
+        lat=single(cells(places.lat_deg)),
+        dep=single(cells(places.depth_km)),
+        stk=single(cells(places.strike_deg)),
+        dip=single(cells(places.dip_deg)),
         area=single(cells(geometry.areas_km2) * CM2_PER_KM2),
         tinit=single(cells(rupture.onset_s)),
-        dt=np.full(lon.size, dt_s, dtype=np.float32),
+        dt=np.full(slip_m.size, dt_s, dtype=np.float32),
         rake=single(cells(rupture.rake_deg)),
         slip1=single(slip_m * CM_PER_M),
         vs=single(cells(rupture.shear_speed_km_s) * CM_PER_KM),
         density=single(cells(rupture.density_g_cm3)),
     )
     slip_rate = srf.SlipRate(
-        offsets=row_offsets.astype(np.uintp), values=single(rates * CM_PER_M)
+        offsets=row_offsets.astype(np.uintp), values=rates * np.float32(CM_PER_M)
     )
     return points, slip_rate
+
+
+Geography = Mapping[str, CellPlaces]
+"""Each segment's cells' places, by name."""
+
+
+def _srf_parts(
+    realisation: Realisation[SegmentRupture],
+    transformer: pyproj.Transformer,
+    pulses: Mapping[str, Pulses] | None,
+    geography: Geography | None,
+) -> tuple[list[srf.Plane], Iterator[tuple[srf.Points, srf.SlipRate]]]:
+    """The plane headers of a realisation's SRF, and its planes' points in file order.
+
+    A segment missing from ``geography`` has its cells' places worked out from its
+    rough fault, and one missing from ``pulses`` has its pulses synthesised.
+
+    Raises
+    ------
+    RuptureGeneratorError
+        For stored pulses that do not fit their segment's cells or run end to end, or
+        a plane with no occupied cell. Synthesising the points, as they are iterated,
+        raises it for a pulse the kernel refuses.
+    """
+    pulses = pulses or {}
+    for name, stored in pulses.items():
+        if name in realisation:
+            check_pulses(name, stored, realisation[name].geometry)
+    hypocentre = realisation.hypocentre
+    planes: list[srf.Plane] = []
+    places: dict[str, CellPlaces] = dict(geography or {})
+    for name, rupture in realisation.items():
+        if name not in places:
+            places[name] = cell_places(transformer, rupture)
+        on_segment = hypocentre if hypocentre and hypocentre.segment == name else None
+        planes.extend(_planes(name, rupture.geometry, on_segment, transformer))
+
+    def points() -> Iterator[tuple[srf.Points, srf.SlipRate]]:
+        for name, rupture in realisation.items():
+            for columns in _plane_slices(rupture.geometry):
+                yield _plane_points(
+                    name, rupture, columns, places[name], pulses.get(name)
+                )
+
+    return planes, points()
 
 
 def write_rupture(
@@ -202,8 +355,14 @@ def write_rupture(
     realisation: Realisation[SegmentRupture],
     *,
     comments: Sequence[str] = (),
+    pulses: Mapping[str, Pulses] | None = None,
 ) -> None:
     """Write drawn segments, and the rock each one read, as an SRF.
+
+    Each segment's slip rates are its stored ``pulses`` where given, and are
+    synthesised from its slip, rise time and pulse shape otherwise. Either way they
+    are single precision in metres per second before the conversion to the file's
+    units, so stored pulses that were synthesised write the same bytes.
 
     The file goes to a hidden sibling of ``path`` first and replaces ``path`` only once
     it's whole. A failed write leaves ``path`` as it was.
@@ -217,12 +376,17 @@ def write_rupture(
         hypocentre locate the planes, and each segment's pulse sets its slip rates.
     comments : sequence of str, optional
         The header's comment lines, such as the run's record, one line each.
+    pulses : Mapping of str to Pulses, optional
+        Stored slip-rate pulses, by segment name. A segment missing from it has its
+        pulses synthesised.
 
     Raises
     ------
     RuptureGeneratorError
         For a ``beta`` outside ``(0, 0.5]``, a slipping subfault's negative or
-        non-finite rise time, or points or comments the SRF writer refuses. A rise
+        non-finite rise time, a plane with no occupied cell to summarise in its
+        header, stored pulses that do not fit their segment's cells or run end to
+        end, or points or comments the SRF writer refuses. A rise
         time under half of ``dt_s`` is no error: that subfault slips within one
         sample.
     OSError
@@ -232,27 +396,12 @@ def write_rupture(
     transformer = pyproj.Transformer.from_crs(
         realisation.crs, "EPSG:4326", always_xy=True
     )
-    hypocentre = realisation.hypocentre
-    planes: list[srf.Plane] = []
-    strikes: dict[str, list[float]] = {}
-    for name, rupture in realisation.items():
-        on_segment = hypocentre if hypocentre and hypocentre.segment == name else None
-        headers, strikes[name] = _planes(rupture.geometry, on_segment, transformer)
-        planes.extend(headers)
-
+    planes, points = _srf_parts(realisation, transformer, pulses, None)
     partial = path.with_name(f".{path.name}.{secrets.token_hex(4)}.partial")
     try:
         with srf.Writer(partial, planes, comments=comments) as writer:
-            for name, rupture in realisation.items():
-                rough = _rough_cells(rupture)
-                for columns, strike_deg in zip(
-                    _plane_slices(rupture.geometry), strikes[name], strict=True
-                ):
-                    writer.write(
-                        *_plane_points(
-                            name, rupture, rough, columns, strike_deg, transformer
-                        )
-                    )
+            for plane_points, slip_rate in points:
+                writer.write(plane_points, slip_rate)
         partial.replace(path)
     except srf.SrfError as error:
         raise RuptureGeneratorError(f"{path}: {error}") from error
@@ -261,8 +410,11 @@ def write_rupture(
 
 
 @dataclasses.dataclass(frozen=True, eq=False)
-class SrfRupture:
-    """An SRF read back in SI: one array per point column, in file order.
+class RupturePoints:
+    """A rupture's points in SI, one array per point column, in SRF order.
+
+    :func:`read_rupture` reads one from an SRF, and :func:`rupture_points` makes one
+    from a drawn realisation, with the points and headers its SRF would hold.
 
     Parameters
     ----------
@@ -301,6 +453,9 @@ class SrfRupture:
     pulses_m_s : np.ndarray
         Every point's slip rate in metres per second, end to end, in single precision
         as the file holds it.
+    rise_time_s : np.ndarray or None
+        Each point's rise time in seconds, where the source records one. An SRF
+        does not, so it is ``None`` for a rupture read from one.
     """
 
     planes: tuple[srf.Plane, ...]
@@ -320,6 +475,7 @@ class SrfRupture:
     density_g_cm3: np.ndarray
     pulse_offsets: np.ndarray
     pulses_m_s: np.ndarray
+    rise_time_s: np.ndarray | None = None
 
     @property
     def rigidity_pa(self) -> np.ndarray:
@@ -359,7 +515,7 @@ def _hypocentre(plane: srf.Plane, positions: np.ndarray) -> tuple[float, float, 
     return float(lon), float(lat), float(depth)
 
 
-def read_rupture(path: str | Path) -> SrfRupture:
+def read_rupture(path: str | Path) -> RupturePoints:
     """Read a version 2 SRF, as :func:`write_rupture` writes, into SI.
 
     Only the ``slip1`` component comes back, the only one this package writes. A
@@ -373,7 +529,7 @@ def read_rupture(path: str | Path) -> SrfRupture:
 
     Returns
     -------
-    SrfRupture
+    RupturePoints
         The file's points and pulses, in SI.
 
     Raises
@@ -392,11 +548,17 @@ def read_rupture(path: str | Path) -> SrfRupture:
         if not message.startswith(f"{path}:"):
             message = f"{path}: {message}"
         raise RuptureGeneratorError(message) from error
-    points = parsed.points
-    if points.vs is None or points.density is None:
+    if parsed.points.vs is None or parsed.points.density is None:
         raise RuptureGeneratorError(
             f"{path} is a version 1 SRF, which records no shear speed or density"
         )
+    return _from_srf(parsed)
+
+
+def _from_srf(parsed: srf.Srf) -> RupturePoints:
+    """A version 2 SRF's planes, points and pulses in SI."""
+    points = parsed.points
+    assert points.vs is not None and points.density is not None
     pulses = parsed.slip_rate.values / np.float32(CM_PER_M)
     positions = np.column_stack([points.lon, points.lat, points.dep]).astype(np.float64)
     hypocentre = None
@@ -405,7 +567,7 @@ def read_rupture(path: str | Path) -> SrfRupture:
             grid = positions[run].reshape(plane.ndip, plane.nstk, 3)
             hypocentre = _hypocentre(plane, grid)
             break
-    return SrfRupture(
+    return RupturePoints(
         planes=tuple(parsed.planes),
         hypocentre=hypocentre,
         lon_deg=points.lon.astype(np.float64),
@@ -426,4 +588,104 @@ def read_rupture(path: str | Path) -> SrfRupture:
     )
 
 
-__all__ = ["NO_HYPOCENTRE", "SrfRupture", "read_rupture", "write_rupture"]
+def _hypocentre_on_chart(
+    realisation: Realisation[SegmentRupture], transformer: pyproj.Transformer
+) -> tuple[float, float, float] | None:
+    """The hypocentre's longitude, latitude and depth in kilometres, on its chart.
+
+    The hypocentre's distances along strike and down dip are fractions of its cell's
+    steps along the chart's top row and first column, and the point is that
+    fraction of the way across the cell's own four nodes, bilinearly.
+    """
+    hypocentre = realisation.hypocentre
+    if hypocentre is None:
+        return None
+    geometry = realisation[hypocentre.segment].geometry
+    i, j = geometry.cell_at(hypocentre.strike_km, hypocentre.dip_km)
+    strike, dip = geometry.strike_arc_km, geometry.dip_arc_km
+    u = (hypocentre.strike_km - strike[j]) / (strike[j + 1] - strike[j])
+    v = (hypocentre.dip_km - dip[i]) / (dip[i + 1] - dip[i])
+    nodes = geometry.nodes[i : i + 2, j : j + 2]
+    top = (1.0 - u) * nodes[0, 0] + u * nodes[0, 1]
+    bottom = (1.0 - u) * nodes[1, 0] + u * nodes[1, 1]
+    east, north, depth_km = (1.0 - v) * top + v * bottom
+    lon, lat = to_lon_lat(transformer, east, north)
+    return float(lon), float(lat), float(depth_km)
+
+
+def rupture_points(
+    realisation: Realisation[SegmentRupture],
+    *,
+    pulses: Mapping[str, Pulses] | None = None,
+    geography: Geography | None = None,
+) -> RupturePoints:
+    """A drawn rupture's points as the SRF of it lists them, in SI.
+
+    The plane headers, points and pulses are those :func:`write_rupture` writes,
+    read back as :func:`read_rupture` reads them, in the SRF's single precision. Two
+    things an SRF cannot hold come from the draw instead: each point's rise time, and
+    the hypocentre, placed on its chart rather than read back off its plane's points.
+
+    Parameters
+    ----------
+    realisation : Realisation of SegmentRupture
+        The drawn fault system.
+    pulses : Mapping of str to Pulses, optional
+        Stored slip-rate pulses, by segment name. A segment missing from it has its
+        pulses synthesised.
+    geography : Mapping of str to CellPlaces, optional
+        Stored places of the cells, by segment name. A segment missing from it has
+        them worked out from its rough fault.
+
+    Returns
+    -------
+    RupturePoints
+        The points, with ``rise_time_s`` set.
+
+    Raises
+    ------
+    RuptureGeneratorError
+        For stored pulses that do not fit their segment's cells or run end to end, a
+        plane with no occupied cell, or a pulse the kernel refuses.
+    """
+    transformer = pyproj.Transformer.from_crs(
+        realisation.crs, "EPSG:4326", always_xy=True
+    )
+    planes, parts = _srf_parts(realisation, transformer, pulses, geography)
+    try:
+        points, rates = zip(*parts, strict=True)
+        joined = srf.Points(
+            **{
+                field.name: np.concatenate([getattr(p, field.name) for p in points])
+                for field in dataclasses.fields(srf.Points)
+            }
+        )
+        counts = np.concatenate([np.diff(r.offsets.astype(np.int64)) for r in rates])
+        slip_rate = srf.SlipRate(
+            offsets=np.concatenate([[0], np.cumsum(counts)]).astype(np.uintp),
+            values=np.concatenate([r.values for r in rates]),
+        )
+        parsed = srf.Srf(planes, joined, slip_rate)
+    except srf.SrfError as error:
+        raise RuptureGeneratorError(str(error)) from error
+    rise_time_s = [
+        rupture.rise_time_s[:, columns][rupture.geometry.occupied[:, columns]]
+        for rupture in realisation.values()
+        for columns in _plane_slices(rupture.geometry)
+    ]
+    return dataclasses.replace(
+        _from_srf(parsed),
+        hypocentre=_hypocentre_on_chart(realisation, transformer),
+        rise_time_s=np.concatenate(rise_time_s),
+    )
+
+
+__all__ = [
+    "NO_HYPOCENTRE",
+    "CellPlaces",
+    "RupturePoints",
+    "cell_places",
+    "read_rupture",
+    "rupture_points",
+    "write_rupture",
+]

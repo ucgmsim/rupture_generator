@@ -1,15 +1,22 @@
-"""``rupture-view RUPTURE.srf``: watch a rupture happen, in Rerun.
+"""``rupture-view RUPTURE``: watch a rupture happen, in Rerun.
 
-Reads the version 2 SRF ``rupture-generator`` writes, through
-:func:`~rupture_generator.formats.srf.read_rupture`. The viewer draws each point as
+Reads a fields file (``.h5`` or ``.nc``) through
+:func:`~rupture_generator.formats.fields.read_points`, or the version 2 SRF
+``rupture-generator`` writes through
+:func:`~rupture_generator.formats.srf.read_rupture`. Either gives the same points in
+the same order, those of the SRF of the draw. The viewer draws each point as
 its own quadrilateral, sized from its plane's cells and turned by its own strike and
-dip, in metres east, north and **up** from the rupture's centre. Up, because a
-viewer's vertical axis points up.
+dip, in kilometres east, north and **up** from the rupture's centre. Up, because a
+viewer's vertical axis points up. Kilometres, because where the browser has no WebGPU
+Rerun's web viewer falls back to WebGL and a 24-bit depth buffer, and a subduction
+rupture logged in metres is far enough across that its far half breaks into specks.
 
 The slip view accumulates on ``hot``, integrating each point's pulse from its own
-onset. Onset and pulse duration appear whole on viridis, and rake as arrows along each
-point's slip, coloured by slip. The moment comes from the same integration, and each
-field's distribution sits beside the fault, with slip's growing as the rupture runs.
+onset. Onset and rise time appear whole on viridis, and rake as arrows along each
+point's slip, coloured by slip. An SRF records no rise time, so for one the viewer
+shows how long each stored pulse runs, its pulse duration, instead. The moment comes
+from the same integration, and each field's distribution sits beside the fault, with
+slip's growing as the rupture runs.
 """
 
 import argparse
@@ -24,7 +31,9 @@ import pyproj
 from numpy.typing import ArrayLike
 
 from rupture_generator.errors import RuptureGeneratorError
-from rupture_generator.formats.srf import M_PER_KM, SrfRupture, read_rupture
+from rupture_generator.formats.fields import SUFFIXES, read_points
+from rupture_generator.formats.srf import RupturePoints, read_rupture
+from rupture_generator.geometry.crs import M_PER_KM
 from rupture_generator.rupture.source import magnitude_from_moment
 
 if TYPE_CHECKING:
@@ -67,8 +76,8 @@ VIRIDIS = _packed(
         for k in range(3)
     )
 )
-"""Viridis in 256 shades, packed RGBA as Rerun takes colours: for onset and pulse
-duration, which have no meaningful zero."""
+"""Viridis in 256 shades, packed RGBA as Rerun takes colours: for onset and rise time,
+which have no meaningful zero."""
 
 HOT = _packed(
     *(
@@ -93,18 +102,34 @@ TARGET_CONTOURS = 10
 """How many isochrones a fault can carry before they stop being separable."""
 
 UI_POINTS = -1.0
-"""Rerun reads a negative radius as a width in screen points rather than metres, so a
+"""Rerun reads a negative radius as a width in screen points rather than kilometres, so a
 contour stays visible however far the camera is zoomed out."""
 
-TABS = {
-    "slip": "slip",
-    "onset": "onset",
-    "pulse_duration": "pulse duration",
-    "rake": "rake",
-}
 
 BINS = 40
 """Histogram bins per field."""
+
+
+def _duration(rupture: RupturePoints) -> tuple[str, np.ndarray]:
+    """How long each point slips, and what to call it.
+
+    Rise time where the input records it. An SRF does not, so for one it is the
+    duration of each stored pulse.
+    """
+    if rupture.rise_time_s is None:
+        return "pulse duration", rupture.pulse_duration_s
+    return "rise time", rupture.rise_time_s
+
+
+def _tabs(rupture: RupturePoints) -> dict[str, str]:
+    """Each field's entity path component and its tab's name, in tab order."""
+    duration = _duration(rupture)[0]
+    return {
+        "slip": "slip",
+        "onset": "onset",
+        duration.replace(" ", "_"): duration,
+        "rake": "rake",
+    }
 
 
 def _colours(
@@ -127,26 +152,34 @@ def _histogram(values: np.ndarray, low: float, high: float) -> "rr.BarChart":
     )
 
 
-def _positions_m(rupture: SrfRupture) -> tuple[np.ndarray, np.ndarray | None]:
+def _positions_km(rupture: RupturePoints) -> tuple[np.ndarray, np.ndarray | None]:
     """Each point's cell, ``(points, 4, 3)``, and the hypocentre, in the viewer's frame."""
+    # The circular mean, so ruptures across the antimeridian centre near 180, not 0.
+    lon_rad = np.radians(rupture.lon_deg)
+    lon_0 = np.degrees(np.arctan2(np.sin(lon_rad).mean(), np.cos(lon_rad).mean()))
     frame = pyproj.Transformer.from_crs(
         "EPSG:4326",
         pyproj.CRS.from_proj4(
-            f"+proj=aeqd +lat_0={rupture.lat_deg.mean()} "
-            f"+lon_0={rupture.lon_deg.mean()} +datum=WGS84"
+            f"+proj=aeqd +lat_0={rupture.lat_deg.mean()} +lon_0={lon_0} +datum=WGS84"
         ),
         always_xy=True,
     )
 
     def local(lon: ArrayLike, lat: ArrayLike, depth_km: ArrayLike) -> np.ndarray:
         east, north = frame.transform(lon, lat)
-        return np.stack([east, north, -M_PER_KM * np.asarray(depth_km)], axis=-1)
+        return np.stack(
+            [
+                np.asarray(east) / M_PER_KM,
+                np.asarray(north) / M_PER_KM,
+                -np.asarray(depth_km),
+            ],
+            axis=-1,
+        )
 
     planes = rupture.planes
     counts = [plane.nstk * plane.ndip for plane in planes]
-    half_m = 0.5 * M_PER_KM
-    half_length = np.repeat([half_m * p.len / p.nstk for p in planes], counts)[:, None]
-    half_width = np.repeat([half_m * p.wid / p.ndip for p in planes], counts)[:, None]
+    half_length = np.repeat([0.5 * p.len / p.nstk for p in planes], counts)[:, None]
+    half_width = np.repeat([0.5 * p.wid / p.ndip for p in planes], counts)[:, None]
     centres = local(rupture.lon_deg, rupture.lat_deg, rupture.depth_km)
     # The file's strike is from true north, and the frame's north is true only at its
     # centre: across a long rupture the meridians lean by degrees, and every cell would
@@ -163,20 +196,22 @@ def _positions_m(rupture: SrfRupture) -> tuple[np.ndarray, np.ndarray | None]:
     along, down = along * half_length, down * half_width
     # A plane may lean toward its dip direction, which no header records. Its points
     # are its geometry. A cell's half-steps come from its neighbours, and from the
-    # header only along an axis one point wide. Single-precision longitudes quantise
-    # to a metre or so. The steps fix each cell's shape, and the file's exact area
-    # fixes its size.
+    # header only along an axis one point wide. A plane one row deep may be a curved
+    # surface's occupied cells end to end, whose neighbours along the row need not
+    # neighbour on the fault, so its steps come from the header too. Single-precision
+    # longitudes quantise to a metre or so. The steps fix each cell's shape, and the
+    # file's exact area fixes its size.
     start = 0
     for plane, count in zip(planes, counts, strict=True):
         grid = centres[start : start + count].reshape(plane.ndip, plane.nstk, 3)
         cells = slice(start, start + count)
-        if plane.nstk > 1:
+        if plane.nstk > 1 and plane.ndip > 1:
             along[cells] = 0.5 * np.asarray(np.gradient(grid, axis=1)).reshape(-1, 3)
         if plane.ndip > 1:
             down[cells] = 0.5 * np.asarray(np.gradient(grid, axis=0)).reshape(-1, 3)
         start += count
-    drawn_m2 = 4.0 * np.linalg.norm(np.cross(along, down), axis=-1)
-    scale = np.sqrt(rupture.area_m2 / drawn_m2)[:, None]
+    drawn_km2 = 4.0 * np.linalg.norm(np.cross(along, down), axis=-1)
+    scale = np.sqrt(rupture.area_m2 / M_PER_KM**2 / drawn_km2)[:, None]
     along, down = along * scale, down * scale
     corners = np.stack(
         [
@@ -247,11 +282,11 @@ def _isochrones(values: np.ndarray, positions: np.ndarray, level: float) -> np.n
 
 
 def _onset_contours(
-    rupture: SrfRupture, corners: np.ndarray, lift_m: float
+    rupture: RupturePoints, corners: np.ndarray, lift_km: float
 ) -> tuple[np.ndarray, np.ndarray, list[str]]:
     """Isochrones of onset, plane by plane, and one labelled anchor per line.
 
-    Each line goes on both faces of its plane, ``lift_m`` clear of it. Drawn on the
+    Each line goes on both faces of its plane, ``lift_km`` clear of it. Drawn on the
     plane itself, a line z-fights the mesh, and on one face it vanishes from half the
     views.
     """
@@ -265,7 +300,7 @@ def _onset_contours(
         onset, positions = rupture.onset_s[start:stop], centres[start:stop]
         first = corners[start]
         normal = np.cross(first[1] - first[0], first[3] - first[0])
-        lift = lift_m * normal / (np.linalg.norm(normal) or 1.0)
+        lift = lift_km * normal / (np.linalg.norm(normal) or 1.0)
         start = stop
         for level in levels:
             crossings = _isochrones(
@@ -282,9 +317,9 @@ def _onset_contours(
     return np.concatenate(lines), np.array(anchors), labels
 
 
-def _slip_directions(rupture: SrfRupture, corners: np.ndarray) -> np.ndarray:
+def _slip_directions(rupture: RupturePoints, corners: np.ndarray) -> np.ndarray:
     """Unit vectors each point slipped along: ``cos(rake)`` along strike plus
-    ``sin(rake)`` up dip, read off the cells :func:`_positions_m` draws.
+    ``sin(rake)`` up dip, read off the cells :func:`_positions_km` draws.
 
     Up dip is square to strike in the cell's plane. A sheared cell's side leans along
     strike. Its strike component comes off first.
@@ -292,13 +327,14 @@ def _slip_directions(rupture: SrfRupture, corners: np.ndarray) -> np.ndarray:
     along = corners[:, 1] - corners[:, 0]
     along /= np.linalg.norm(along, axis=-1, keepdims=True)
     up_dip = corners[:, 0] - corners[:, 3]
+    # ij,ij -> i is np.vecdot(up_dip, along), and faster on these 3-vectors.
     up_dip -= np.einsum("ij,ij->i", up_dip, along)[:, None] * along
     up_dip /= np.linalg.norm(up_dip, axis=-1, keepdims=True)
     rake = np.radians(rupture.rake_deg)[:, None]
     return along * np.cos(rake) + up_dip * np.sin(rake)
 
 
-def _slip_by(rupture: SrfRupture, times_s: Iterable[float]) -> Iterator[np.ndarray]:
+def _slip_by(rupture: RupturePoints, times_s: Iterable[float]) -> Iterator[np.ndarray]:
     """Slip so far at each time, metres, one value per point.
 
     One running sum over every pulse laid end to end, in double precision. A point's
@@ -316,10 +352,11 @@ def _slip_by(rupture: SrfRupture, times_s: Iterable[float]) -> Iterator[np.ndarr
         yield (integral[starts + taken] - before) * rupture.dt_s
 
 
-def _statistics(rupture: SrfRupture) -> str:
+def _statistics(rupture: RupturePoints) -> str:
     """The rupture in a few lines of Markdown."""
     moment = float(np.sum(rupture.rigidity_pa * rupture.area_m2 * rupture.slip_m))
     slipping = rupture.slip_m > 0
+    duration, duration_s = _duration(rupture)
     lines = [
         f"- {rupture.slip_m.size:,} points on {len(rupture.planes)} planes",
         f"- onset: last subfault at {rupture.onset_s.max():.1f} s",
@@ -333,9 +370,8 @@ def _statistics(rupture: SrfRupture) -> str:
             f"max {rupture.slip_m.max():.2f} m"
         ),
         (
-            "- pulse duration: mean "
-            f"{rupture.pulse_duration_s[slipping].mean():.2f} s, "
-            f"max {rupture.pulse_duration_s.max():.2f} s"
+            f"- {duration}: mean {duration_s[slipping].mean():.2f} s, "
+            f"max {duration_s.max():.2f} s"
         ),
     ]
     return "\n".join(
@@ -343,7 +379,7 @@ def _statistics(rupture: SrfRupture) -> str:
     )
 
 
-def _layout() -> "rrb.Blueprint":
+def _layout(tabs: dict[str, str]) -> "rrb.Blueprint":
     """Lay out one fault tab per field, with the numbers and moment release beside them."""
     import rerun.blueprint as rrb
 
@@ -354,7 +390,7 @@ def _layout() -> "rrb.Blueprint":
                 rrb.Tabs(
                     *(
                         rrb.BarChartView(origin=f"/distribution/{key}", name=name)
-                        for key, name in TABS.items()
+                        for key, name in tabs.items()
                     )
                 ),
                 rrb.Tabs(
@@ -372,7 +408,7 @@ def _layout() -> "rrb.Blueprint":
                         name=name,
                         contents=[f"/fault/{key}/**", "/fault/hypocentre"],
                     )
-                    for key, name in TABS.items()
+                    for key, name in tabs.items()
                 )
             ),
             column_shares=[1, 3],
@@ -383,11 +419,11 @@ def _layout() -> "rrb.Blueprint":
     )
 
 
-def _log(rupture: SrfRupture, step_s: float) -> None:
+def _log(rupture: RupturePoints, step_s: float) -> None:
     """Log the static fields once, then slip and moment on the rupture's timeline."""
     import rerun as rr
 
-    corners, hypocentre = _positions_m(rupture)
+    corners, hypocentre = _positions_km(rupture)
     count = corners.shape[0]
     positions = corners.reshape(-1, 3).astype(np.float32)
     first = 4 * np.arange(count, dtype=np.uint32)[:, None]
@@ -409,9 +445,10 @@ def _log(rupture: SrfRupture, step_s: float) -> None:
         rr.TextDocument(_statistics(rupture), media_type="text/markdown"),
         static=True,
     )
+    duration, duration_s = _duration(rupture)
     for key, values in (
         ("onset", rupture.onset_s),
-        ("pulse_duration", rupture.pulse_duration_s),
+        (duration.replace(" ", "_"), duration_s),
         ("rake", rupture.rake_deg),
     ):
         low, high = float(values.min()), float(values.max())
@@ -443,14 +480,14 @@ def _log(rupture: SrfRupture, step_s: float) -> None:
     # the same map the slip view uses.
     peak = float(rupture.slip_m.max())
     shown = np.arange(0, count, -(-count // MAX_ARROWS))
-    cell_m = np.linalg.norm(corners[shown, 1] - corners[shown, 0], axis=-1)
+    cell_km = np.linalg.norm(corners[shown, 1] - corners[shown, 0], axis=-1)
     slip = rupture.slip_m[shown]
     rr.log(
         "/fault/rake",
         rr.Arrows3D(
             origins=corners[shown].mean(axis=1),
             vectors=_slip_directions(rupture, corners)[shown]
-            * (6.0 * cell_m * slip / (peak or 1.0))[:, None],
+            * (6.0 * cell_km * slip / (peak or 1.0))[:, None],
             colors=_colours(slip, 0.0, peak, HOT),
         ),
         static=True,
@@ -513,13 +550,18 @@ def main(argv: list[str] | None = None) -> int:
     Returns
     -------
     int
-        The exit status: 0 on success, 2 if rerun-sdk is missing or the SRF is
+        The exit status: 0 on success, 2 if rerun-sdk is missing or the rupture is
         unreadable.
     """
     parser = argparse.ArgumentParser(
-        prog="rupture-view", description="Watch a rupture from an SRF, in Rerun."
+        prog="rupture-view",
+        description="Watch a rupture from a fields file or an SRF, in Rerun.",
     )
-    parser.add_argument("srf", type=Path, help="a version 2 SRF")
+    parser.add_argument(
+        "rupture",
+        type=Path,
+        help=f"a fields file ({', '.join(SUFFIXES)}) or a version 2 SRF (.srf)",
+    )
     parser.add_argument(
         "--step",
         type=_positive_seconds,
@@ -539,7 +581,8 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 2
     try:
-        rupture = read_rupture(args.srf)
+        read = read_points if args.rupture.suffix in SUFFIXES else read_rupture
+        rupture = read(args.rupture)
     except (RuptureGeneratorError, OSError) as error:
         print(f"rupture-view: {error}", file=sys.stderr)
         return 2
@@ -547,7 +590,7 @@ def main(argv: list[str] | None = None) -> int:
     rr.init("rupture-view", spawn=args.save is None)
     if args.save is not None:
         rr.save(args.save)
-    rr.send_blueprint(_layout())
+    rr.send_blueprint(_layout(_tabs(rupture)))
     _log(rupture, args.step)
     return 0
 

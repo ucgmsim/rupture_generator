@@ -3,6 +3,7 @@
 import dataclasses
 
 import numpy as np
+import pyproj
 import pytest
 import srf as srf_format
 
@@ -13,7 +14,10 @@ from rupture_generator import (
     SelfAffineRoughness,
     generate,
 )
-from rupture_generator.formats.srf import _plane_slices, _rough_cells, write_rupture
+from rupture_generator.formats.srf import _plane_slices, write_rupture
+from rupture_generator.geometry.crs import true_azimuth_deg
+
+from .conftest import holed, tilted
 
 
 def _draw(scenario, roughness):
@@ -63,56 +67,56 @@ def test_a_flat_fault_writes_the_charts_points(flat, tmp_path):
     np.testing.assert_allclose(
         parsed.points.dep, column(lambda g: g.centres[..., 2]), atol=1e-5
     )
-    start = 0
-    for plane in parsed.planes:
-        stop = start + plane.nstk * plane.ndip
-        np.testing.assert_allclose(parsed.points.stk[start:stop], plane.stk, atol=1e-4)
-        start = stop
+    transformer = pyproj.Transformer.from_crs(flat.crs, "EPSG:4326", always_xy=True)
+    np.testing.assert_allclose(
+        parsed.points.stk,
+        column(lambda g: true_azimuth_deg(transformer, g.centres[..., :2], g.strike)),
+        atol=1e-4,
+    )
 
 
-def _ramp(flat, strike_deg, dip_deg, *, along_strike, slope):
-    """A flat 10 km by 5 km chart in 0.5 km cells, and the plane ``h = slope x``.
+def _ramp(strike_deg, dip_deg, *, along_strike, slope):
+    """A flat chart, and the plane its hanging-wall offset ``h = slope x`` makes of it.
 
     Moving a plane's nodes along its normal by a linear offset gives another plane, so
     every cell's dip and strike are exact.
     """
-    phi, delta = np.radians(strike_deg), np.radians(dip_deg)
-    along = np.array([np.sin(phi), np.cos(phi), 0.0])
-    down = np.array(
-        [np.cos(phi) * np.cos(delta), -np.sin(phi) * np.cos(delta), np.sin(delta)]
+    chart, along = tilted(strike_deg, dip_deg)
+    i, j = np.indices(chart.nodes.shape[:2])
+    s, d = np.radians(strike_deg), np.radians(dip_deg)
+    into_hanging_wall = np.array(
+        [np.sin(d) * np.cos(s), -np.sin(d) * np.sin(s), -np.cos(d)]
     )
-    i, j = np.meshgrid(np.arange(11), np.arange(21), indexing="ij")
-    geometry = Geometry(
-        0.5 * (i[..., None] * down + j[..., None] * along),
-        np.ones((10, 20), dtype=bool),
-        (20,),
-    )
-    distance_km = 0.5 * (j if along_strike else i)
-    offset_km = slope * distance_km[..., None] * geometry.node_normals
-    rupture = next(iter(flat.values()))
-    return dataclasses.replace(rupture, geometry=geometry, roughness_km=offset_km)
+    offset_km = slope * (j if along_strike else i)
+    return chart, chart.displaced(offset_km[..., None] * into_hanging_wall), along
 
 
-@pytest.mark.parametrize("slope", [-0.3, 0.1, 5.0], ids=["up", "down", "rolled"])
-def test_a_dip_ramp_turns_the_dip_about_strike(flat, slope):
-    # The down-dip tangent d + h' n has dip D - atan(h') when n points up. The
-    # rolled-over sign keeps that continuous past vertical.
-    rupture = _ramp(flat, 30.0, 40.0, along_strike=False, slope=slope)
-    normal_up = -np.sign(rupture.geometry.normals[0, 0, 2])
-    _, turn_deg, dip_deg = _rough_cells(rupture)
-    np.testing.assert_allclose(
-        dip_deg, 40.0 - normal_up * np.degrees(np.arctan(slope)), atol=1e-9
-    )
-    np.testing.assert_allclose(turn_deg, 0.0, atol=1e-9)
+@pytest.mark.parametrize("strike_deg", [0.0, 30.0, 200.0])
+@pytest.mark.parametrize("dip_deg", [0.0, 1.0, 40.0, 89.0, 90.0])
+@pytest.mark.parametrize("slope", [-0.3, 0.0, 0.1])
+def test_a_dip_ramp_turns_the_dip_and_never_the_strike(strike_deg, dip_deg, slope):
+    # These tip 89 and 90 degrees past vertical, and 0 and 1 past level.
+    chart, rough, along = _ramp(strike_deg, dip_deg, along_strike=False, slope=slope)
+    strike, dips_deg = rough.orientation_from(chart)
+    expected = dip_deg - np.degrees(np.arctan(slope))
+    np.testing.assert_allclose(dips_deg, expected, atol=1e-6)
+    np.testing.assert_allclose(strike, np.broadcast_to(along, strike.shape), atol=1e-6)
 
 
 @pytest.mark.parametrize("dip_deg", [40.0, 90.0])
-def test_a_strike_ramp_turns_the_strike(flat, dip_deg):
-    # The normal's horizontal part, sin D long, gains h' across it.
-    rupture = _ramp(flat, 30.0, dip_deg, along_strike=True, slope=0.1)
-    _, turn_deg, _ = _rough_cells(rupture)
-    expected = np.degrees(np.arctan(0.1 / np.sin(np.radians(dip_deg))))
-    np.testing.assert_allclose(np.abs(turn_deg), expected, atol=1e-9)
+def test_a_strike_ramp_turns_the_strike(dip_deg):
+    # The normal's horizontal part, sin D long, gains h' along strike.
+    chart, rough, along = _ramp(30.0, dip_deg, along_strike=True, slope=0.1)
+    strike, _ = rough.orientation_from(chart)
+    expected = np.cos(np.arctan(0.1 / np.sin(np.radians(dip_deg))))
+    np.testing.assert_allclose(strike @ along, expected, atol=1e-9)
+
+
+def test_an_unmoved_chart_keeps_its_own_strike_and_dip():
+    chart = holed()
+    strike, dip_deg = chart.orientation_from(chart)
+    np.testing.assert_allclose(strike, chart.strike, atol=1e-12)
+    np.testing.assert_allclose(dip_deg, chart.dip_deg, atol=1e-9)
 
 
 @pytest.fixture(scope="module")
@@ -146,6 +150,31 @@ def test_keeping_depth_moves_the_same_distance_off_the_chart(context):
     level_km, drawn = _offset_km(context, keep_depth=True)
     np.testing.assert_allclose(level_km, normal_km)
     np.testing.assert_array_equal(drawn.values[..., 2], 0.0)
+
+
+@pytest.mark.parametrize("keep_depth", [False, True])
+def test_only_the_fault_is_rough(context, keep_depth):
+    # Off the fault the nodes may collapse to a point, which has no normal.
+    n_i, n_j = context.geometry.cells
+    occupied = np.ones((n_i, n_j), bool)
+    occupied[:, n_j // 2 :] = False
+    nodes = context.geometry.nodes.copy()
+    nodes[:, n_j // 2 + 1 :] = nodes[0, -1]
+    geometry = Geometry(nodes, occupied, context.geometry.plane_cells)
+    partial = dataclasses.replace(context, geometry=geometry)
+    offset_km, drawn = _offset_km(partial, keep_depth=keep_depth)
+    np.testing.assert_array_equal(drawn.values[:, n_j // 2 + 1 :], 0.0)
+    fault = offset_km[:, : n_j // 2 + 1]
+    assert fault.mean() == pytest.approx(0.0, abs=1e-12)
+    assert drawn.statistics["rms_km"] == pytest.approx(fault.std())
+
+
+def test_a_level_fault_cannot_keep_its_depth(context):
+    level, _ = tilted(0.0, 0.0)
+    with pytest.raises(RuptureGeneratorError, match="depth"):
+        SelfAffineRoughness(keep_depth=True)(
+            dataclasses.replace(context, geometry=level), np.random.default_rng(7)
+        )
 
 
 @pytest.mark.parametrize(

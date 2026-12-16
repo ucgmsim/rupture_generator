@@ -24,9 +24,15 @@ from rupture_generator import (
     ramp_field,
 )
 from rupture_generator.geometry import NSHM_ALIASES
+from rupture_generator.geometry.crs import (
+    AREA_MARGIN_DEG,
+    _within,
+    check_coverage,
+    projected_crs,
+)
 from rupture_generator.sampling import Marginal
 
-NZTM = pyproj.CRS("EPSG:2193")
+from .conftest import NZTM
 
 
 def _plane(cells=(1, 1)):
@@ -186,6 +192,40 @@ def test_a_partial_outline_cannot_be_resampled():
     holed = Geometry(chart.nodes, np.array([[True, False], [True, True]]), (2,))
     with pytest.raises(RuptureGeneratorError):
         holed.subdivide(0.5)
+
+
+def test_a_position_in_an_unoccupied_cell_is_refused():
+    chart = _plane((2, 2))
+    holed = Geometry(chart.nodes, np.array([[True, False], [True, True]]), (2,))
+    assert holed.cell_at(0.5, 0.5) == (0, 0)
+    with pytest.raises(
+        RuptureGeneratorError, match=r"^1\.5 km along strike and 0\.5 km .* \(0, 1\)"
+    ):
+        holed.cell_at(1.5, 0.5)
+
+
+def test_a_position_too_far_from_the_fault_is_refused_with_its_distance():
+    chart = _plane((2, 2))
+    # The nearest centre, (0.5, 0.5), is 1.9 km off in plan, past half the diagonal of
+    # the 1 by 1.414 km cell and a kilometre more, 1.866 km.
+    assert chart.cell_near(-1.3, 0.5) == (0, 0)
+    with pytest.raises(
+        RuptureGeneratorError, match=r"lies 1\.900 km in plan .* past the 1\.866 km"
+    ):
+        chart.cell_near(-1.4, 0.5)
+
+
+@pytest.mark.parametrize(
+    ("ask", "message"),
+    [
+        (lambda chart: chart.cell_near(0.5, 0.5), "no spacing"),
+        (lambda chart: chart.spacing_km, "no spacing"),
+    ],
+)
+def test_a_chart_with_no_fault_has_no_spacing_and_no_cell_near_anything(ask, message):
+    chart = _plane()
+    with pytest.raises(RuptureGeneratorError, match=message):
+        ask(Geometry(chart.nodes, np.zeros((1, 1), bool), (1,)))
 
 
 def test_an_empty_chart_has_no_distance_to_anything():
@@ -408,6 +448,16 @@ def test_a_crs_made_for_elsewhere_is_refused():
     assert set(charts) == {"wasatch"}
 
 
+def test_a_crs_made_for_elsewhere_advises_the_zone_across_the_antimeridian():
+    # The Kermadec arc straddles 180 degrees, so its longitudes don't average to 0.
+    section = _section()
+    section["geometry"]["coordinates"] = [[179.8, -30.0], [-179.8, -29.9]]
+    with pytest.raises(
+        RuptureGeneratorError, match=r"EPSG:(32760|32701) \(UTM zone (60|1)S\)"
+    ):
+        _read(section)
+
+
 def test_a_crs_that_stretches_the_faults_is_refused():
     # Web Mercator covers the world, and stretches lengths by a third at 42 S.
     with pytest.raises(RuptureGeneratorError, match="stretches lengths by up to 3"):
@@ -425,6 +475,49 @@ def test_an_offshore_fault_near_the_area_of_use_is_accepted():
     # fault.
     section["geometry"]["coordinates"] = [[165.55, -46.0], [165.6, -45.9]]
     assert set(_read(section)) == {"a"}
+
+
+# NZCS2000 (EPSG:3851) has an area of use from longitude 160.6 east, across 180,
+# to 171.2 west.
+_ACROSS_THE_ANTIMERIDIAN = WEST, SOUTH, EAST, NORTH = (160.6, -55.95, -171.2, -25.88)
+
+
+@pytest.mark.parametrize(
+    ("bounds", "point", "inside"),
+    [
+        (_ACROSS_THE_ANTIMERIDIAN, (175.0, -40.0), True),
+        (_ACROSS_THE_ANTIMERIDIAN, (-175.0, -40.0), True),
+        (_ACROSS_THE_ANTIMERIDIAN, (179.9, -40.0), True),
+        (_ACROSS_THE_ANTIMERIDIAN, (180.0, -40.0), True),
+        (_ACROSS_THE_ANTIMERIDIAN, (-180.0, -40.0), True),
+        (_ACROSS_THE_ANTIMERIDIAN, (-179.9, -40.0), True),
+        # Within the margin past the west edge, and beyond it.
+        (_ACROSS_THE_ANTIMERIDIAN, (159.0, -40.0), True),
+        (_ACROSS_THE_ANTIMERIDIAN, (WEST - AREA_MARGIN_DEG + 0.1, -40.0), True),
+        (_ACROSS_THE_ANTIMERIDIAN, (WEST - AREA_MARGIN_DEG - 0.1, -40.0), False),
+        (_ACROSS_THE_ANTIMERIDIAN, (150.0, -40.0), False),
+        # Within the margin past the east edge, and beyond it.
+        (_ACROSS_THE_ANTIMERIDIAN, (-169.0, -40.0), True),
+        (_ACROSS_THE_ANTIMERIDIAN, (EAST + AREA_MARGIN_DEG - 0.1, -40.0), True),
+        (_ACROSS_THE_ANTIMERIDIAN, (EAST + AREA_MARGIN_DEG + 0.1, -40.0), False),
+        (_ACROSS_THE_ANTIMERIDIAN, (-160.0, -40.0), False),
+        # The longitudes the box leaves out, far from either edge.
+        (_ACROSS_THE_ANTIMERIDIAN, (0.0, -40.0), False),
+        (_ACROSS_THE_ANTIMERIDIAN, (-90.0, -40.0), False),
+        # Across 180 but past the latitudes, within the margin and beyond it.
+        (_ACROSS_THE_ANTIMERIDIAN, (-179.9, NORTH + AREA_MARGIN_DEG - 0.1), True),
+        (_ACROSS_THE_ANTIMERIDIAN, (-179.9, NORTH + AREA_MARGIN_DEG + 0.1), False),
+        (_ACROSS_THE_ANTIMERIDIAN, (179.9, SOUTH - AREA_MARGIN_DEG + 0.1), True),
+        (_ACROSS_THE_ANTIMERIDIAN, (179.9, SOUTH - AREA_MARGIN_DEG - 0.1), False),
+        # A box around the world has no width modulo 360, yet contains the points below.
+        ((-180.0, -90.0, 180.0, 90.0), (-180.0, 0.0), True),
+        ((-180.0, -90.0, 180.0, 90.0), (0.0, -45.0), True),
+        ((-180.0, -90.0, 180.0, 90.0), (90.0, 45.0), True),
+        ((-180.0, -90.0, 180.0, 90.0), (180.0, 89.0), True),
+    ],
+)
+def test_an_area_of_use_across_the_antimeridian_wraps(bounds, point, inside):
+    assert _within(np.array([point]), bounds).tolist() == [inside]
 
 
 def test_a_hypocentre_off_the_fault_is_refused():
@@ -458,3 +551,42 @@ def test_a_realisation_reads_as_its_segments():
     realisation = Realisation({"a": _plane()}, NZTM)
     assert "a" in repr(realisation)
     assert len(realisation) == 1
+
+
+def test_a_crs_without_an_exact_code_is_named_by_its_closest_one():
+    # A UTM zone written as a PROJ string matches EPSG:32759 closely but not exactly;
+    # the error reports the code a reader can look up, not the PROJ string.
+    crs = pyproj.CRS("+proj=utm +zone=59 +south +datum=WGS84 +units=m")
+    utah = {"wasatch": np.array([[-111.9, 40.7], [-111.8, 40.9]])}
+    with pytest.raises(
+        RuptureGeneratorError,
+        match=r"^EPSG:32759 \(unknown\) stretches lengths by up to 48\.1% at the "
+        r"faults, most at 'wasatch', past the 1% tolerance; .* EPSG:32612 ",
+    ):
+        check_coverage(crs, utah)
+
+
+def test_a_crs_with_no_code_is_named_by_its_proj_string():
+    with pytest.raises(
+        RuptureGeneratorError,
+        match=r"^\+proj=merc \+ellps=sphere \+units=ft \+type=crs \(unknown\) "
+        r"measures its axes in foot;",
+    ):
+        projected_crs("+proj=merc +ellps=sphere +units=ft")
+
+
+@pytest.mark.parametrize(
+    ("count", "named"),
+    [
+        (5, "'f0', 'f1', 'f2', 'f3', 'f4' lie"),
+        (6, "'f0', 'f1', 'f2', 'f3', 'f4' and 1 more lie"),
+        (7, "'f0', 'f1', 'f2', 'f3', 'f4' and 2 more lie"),
+    ],
+)
+def test_an_error_names_five_faults_outside_the_area_and_counts_the_rest(count, named):
+    traces = {f"f{i}": np.array([[-111.9, 40.7], [-111.8, 40.9]]) for i in range(count)}
+    with pytest.raises(RuptureGeneratorError) as raised:
+        check_coverage(NZTM, traces)
+    assert f"the faults {named} outside it, at longitude -111.9 to -111.8" in str(
+        raised.value
+    )

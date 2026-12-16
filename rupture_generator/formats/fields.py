@@ -1,21 +1,43 @@
-"""A drawn rupture's fields as an xarray DataTree in HDF5, and an SRF made from them.
+"""A drawn rupture as an xarray DataTree in HDF5, and an SRF made from it.
 
-An SRF stores each subfault's slip-rate series, hundreds of samples per cell. Those
-follow from slip, rise time and the pulse shape, so a file of the fields is a fraction
-of the size and makes the same SRF on demand. The file keeps every field in double
-precision, so the SRF written from a file read back is byte-identical to one written
-from the draw.
+The file is binary and compressed. It keeps every field in double precision and each
+subfault's slip-rate pulse in single precision, in metres per second, as an SRF holds
+it. The SRF written from the file is byte-identical to the one written from the draw.
 
-The root group stores the projection as WKT in ``crs``, the hypocentre in
+The root group's attributes hold ``format_version``, :data:`FORMAT_VERSION` when
+written, the projection as WKT in ``crs``, and the hypocentre in
 ``hypocentre_segment``, ``hypocentre_strike_km`` and ``hypocentre_dip_km``. Its
 ``segment`` variable names the segments in drawing order, the order the SRF writes
 them in, and ``parent`` names the segment that triggered each one, empty for the
-hypocentre's. Each segment is a group of its own name. Its cell fields are on
-``(dip, strike)`` with their units in ``units``, its chart's nodes and its roughness's
-displacement of them on ``(node_dip, node_strike, axis)``, its cell centres on ``(dip, strike, axis)``, and its pulse's
-``dt_s`` and the statistics its models reported in attributes.
+hypocentre's.
+
+Each segment is a group of its own name, with its units in each variable's ``units``:
+
+- the drawn cell fields, ``occupied`` and, for a shaped pulse, ``beta``, on
+  ``(dip, strike)``;
+- the chart's nodes ``nodes_km``, and the roughness's displacement of them
+  ``roughness_km``, on ``(node_dip, node_strike, axis)``, the chart's cell centres
+  ``centres_km`` on ``(dip, strike, axis)``, and ``plane_cells`` on ``plane``;
+- for readers outside this package, the values an SRF records, on
+  ``(dip, strike)``: each cell centre's WGS84 ``lon_deg`` and ``lat_deg`` and its
+  ``depth_km`` on the rough fault, the cell's ``strike_deg`` there as a true azimuth and
+  its ``dip_deg``, and the chart's ``area_km2``;
+- the pulses: ``slip_rate_m_s`` on ``sample``, every occupied cell's slip rate end to
+  end in C order over ``(dip, strike)``, with ``pulse_offset`` and ``pulse_samples``
+  on ``(dip, strike)``. Cell ``(i, j)`` slips at ``slip_rate_m_s[pulse_offset[i, j] :
+  pulse_offset[i, j] + pulse_samples[i, j]]``, one sample every ``dt_s`` from its
+  ``onset_s``. An unoccupied cell, and one whose slip is too small for a pulse, has
+  none;
+- the pulse's ``dt_s`` and the statistics its models reported in attributes.
+
+:func:`read_fields` rebuilds the chart and its rough fault from ``nodes_km``
+and ``roughness_km`` and ignores the geographic variables, which follow from them.
+:func:`fields_to_srf` writes the file's own pulses, and :func:`read_points` lists the
+file's points as that SRF does, from its own pulses and geographic variables. A file
+whose ``format_version`` is missing or other than :data:`FORMAT_VERSION` is refused.
 """
 
+import secrets
 from collections.abc import Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -24,13 +46,24 @@ import numpy as np
 import pyproj
 
 from rupture_generator.errors import RuptureGeneratorError
-from rupture_generator.formats.srf import write_rupture
+from rupture_generator.formats.srf import (
+    CellPlaces,
+    Geography,
+    RupturePoints,
+    cell_places,
+    rupture_points,
+    write_rupture,
+)
 from rupture_generator.geometry import Geometry
 from rupture_generator.rupture.generator import SegmentRupture
+from rupture_generator.rupture.pulses import Pulses, segment_pulses
 from rupture_generator.rupture.realisation import Hypocentre, Realisation
 
 if TYPE_CHECKING:
     import xarray as xr
+
+FORMAT_VERSION = 2
+"""The layout :func:`write_fields` writes, in the root attribute ``format_version``."""
 
 SUFFIXES = (".h5", ".nc")
 """The suffixes of a fields file."""
@@ -49,6 +82,19 @@ _FIELDS = {
 }
 """Each cell field of :class:`SegmentRupture`, with its units."""
 _COMPRESSION = {"zlib": True, "complevel": 4}
+_SAMPLE_CHUNK = 1 << 20
+"""Samples per chunk of ``slip_rate_m_s``: 4 MiB, so a chunk compresses on its own
+and a reader of one cell's pulse decompresses little more than it needs."""
+_GEOGRAPHY = {
+    "lon_deg": "degree_east",
+    "lat_deg": "degree_north",
+    "depth_km": "km",
+    "strike_deg": "degree",
+    "dip_deg": "degree",
+}
+"""Each field of :class:`CellPlaces`, in its order, with its units."""
+_DERIVED = (*_GEOGRAPHY, "area_km2")
+_PULSES = ("pulse_offset", "pulse_samples", "slip_rate_m_s")
 _RESERVED_NAMES = frozenset({"", ".", "..", "segment", "parent"})
 """Names a segment's group cannot take: path components and the root's variables."""
 
@@ -56,14 +102,16 @@ RECORD_ATTRIBUTE = "run_record"
 """The root attribute that holds the record of the run that drew the fields."""
 
 
-def _segment(rupture: SegmentRupture) -> "tuple[xr.Dataset, dict[str, dict]]":
-    """One segment's group, and the compression for each of its variables."""
+def _segment(
+    name: str, rupture: SegmentRupture, transformer: pyproj.Transformer
+) -> "tuple[xr.Dataset, dict[str, dict[str, Any]]]":
+    """One segment's group, and the encoding of each of its variables."""
     import xarray as xr
 
     geometry = rupture.geometry
     variables: dict[str, tuple] = {
-        name: (_CELL, getattr(rupture, name), {"units": units})
-        for name, units in _FIELDS.items()
+        field: (_CELL, getattr(rupture, field), {"units": units})
+        for field, units in _FIELDS.items()
     }
     variables["occupied"] = (_CELL, geometry.occupied)
     if rupture.beta is not None:
@@ -80,16 +128,32 @@ def _segment(rupture: SegmentRupture) -> "tuple[xr.Dataset, dict[str, dict]]":
         {"units": "km"},
     )
     variables["plane_cells"] = ("plane", np.asarray(geometry.plane_cells))
+    places = cell_places(transformer, rupture)
+    variables |= {
+        field: (_CELL, getattr(places, field), {"units": units})
+        for field, units in _GEOGRAPHY.items()
+    }
+    variables["area_km2"] = (_CELL, geometry.areas_km2, {"units": "km2"})
+    offset, samples, rates = segment_pulses(name, rupture)
+    variables |= {
+        "pulse_offset": (_CELL, offset, {"units": "1"}),
+        "pulse_samples": (_CELL, samples, {"units": "1"}),
+        "slip_rate_m_s": ("sample", rates, {"units": "m s-1"}),
+    }
     dataset = xr.Dataset(
         variables,
         coords={"axis": _AXIS},
         attrs={"dt_s": rupture.dt_s, **rupture.statistics},
     )
-    encoding = {
-        str(name): _COMPRESSION
-        for name, variable in dataset.data_vars.items()
+    encoding: dict[str, dict[str, Any]] = {
+        str(key): _COMPRESSION
+        for key, variable in dataset.data_vars.items()
         if variable.ndim >= 2
     }
+    if rates.size:
+        encoding["slip_rate_m_s"] = _COMPRESSION | {
+            "chunksizes": (min(rates.size, _SAMPLE_CHUNK),)
+        }
     return dataset, encoding
 
 
@@ -100,6 +164,9 @@ def write_fields(
     attrs: Mapping[str, str | int | float] | None = None,
 ) -> None:
     """Write drawn segments, and what an SRF of them needs, as a DataTree in HDF5.
+
+    The file goes to a hidden sibling of ``path`` first and replaces ``path`` only once
+    it's whole. A failed write leaves ``path`` as it was.
 
     Parameters
     ----------
@@ -115,7 +182,7 @@ def write_fields(
     RuptureGeneratorError
         For a segment name containing ``/``, which separates groups, or one of
         the unusable names ``""``, ``"."``, ``".."``, ``"segment"`` and
-        ``"parent"``.
+        ``"parent"``, or a slipping subfault whose pulse the kernel refuses.
     OSError
         If writing the file fails.
     """
@@ -136,6 +203,7 @@ def write_fields(
         )
     root_attrs: dict[str, str | int | float] = {
         **(attrs or {}),
+        "format_version": FORMAT_VERSION,
         "crs": realisation.crs.to_wkt(),
     }
     if (hypocentre := realisation.hypocentre) is not None:
@@ -152,13 +220,19 @@ def write_fields(
         )
     groups: dict[str, xr.Dataset] = {"/": xr.Dataset(variables, attrs=root_attrs)}
     encoding: dict[str, dict[str, dict]] = {}
+    transformer = pyproj.Transformer.from_crs(
+        realisation.crs, "EPSG:4326", always_xy=True
+    )
     for name, rupture in realisation.items():
-        groups[name], encoding[f"/{name}"] = _segment(rupture)
+        groups[name], encoding[f"/{name}"] = _segment(name, rupture, transformer)
+    partial = path.with_name(f".{path.name}.{secrets.token_hex(4)}.partial")
     try:
-        xr.DataTree.from_dict(groups).to_netcdf(path, engine=_ENGINE, encoding=encoding)
-    except BaseException:
-        path.unlink(missing_ok=True)
-        raise
+        xr.DataTree.from_dict(groups).to_netcdf(
+            partial, engine=_ENGINE, encoding=encoding
+        )
+        partial.replace(path)
+    finally:
+        partial.unlink(missing_ok=True)
 
 
 def read_fields(path: Path | str) -> Realisation[SegmentRupture]:
@@ -177,25 +251,73 @@ def read_fields(path: Path | str) -> Realisation[SegmentRupture]:
     Raises
     ------
     RuptureGeneratorError
-        If the file lacks a segment or a variable :func:`write_fields` writes.
+        If the file lacks a segment, a variable :func:`write_fields` writes or its
+        ``format_version``, or its ``format_version`` is not :data:`FORMAT_VERSION`.
     OSError
         If reading the file fails.
     """
     return _read(path)[0]
 
 
-def _read(path: Path | str) -> tuple[Realisation[SegmentRupture], str | None]:
-    """A fields file's drawn system, and its run's record if it has one."""
+def read_points(path: Path | str) -> RupturePoints:
+    """Read a fields file's points, as the SRF :func:`fields_to_srf` writes lists them.
+
+    The points' positions, strikes and pulses are the file's own, and their rise
+    times and the hypocentre come from the drawn fields, which an SRF cannot hold.
+
+    Parameters
+    ----------
+    path : Path or str
+        The file.
+
+    Returns
+    -------
+    RupturePoints
+        The points in SI, with ``rise_time_s`` set.
+
+    Raises
+    ------
+    RuptureGeneratorError
+        If ``path`` isn't a fields file :func:`read_fields` reads, or its stored
+        pulses do not fit its cells or run end to end.
+    OSError
+        If reading the file fails.
+    """
+    realisation, pulses, geography, _ = _read(path, stored=True)
+    return rupture_points(realisation, pulses=pulses, geography=geography)
+
+
+def _read(
+    path: Path | str, *, stored: bool = False
+) -> tuple[Realisation[SegmentRupture], dict[str, Pulses], Geography, str | None]:
+    """A fields file's drawn system, its stored pulses and geography if asked, and
+    its record.
+    """
     import xarray as xr
 
     path = Path(path)
     with xr.open_datatree(path, engine=_ENGINE) as tree:
+        root = tree.dataset
+        if "format_version" not in root.attrs:
+            raise RuptureGeneratorError(
+                f"{path} has no format_version; it is not a fields file"
+            )
+        version = int(root.attrs["format_version"])
+        if version != FORMAT_VERSION:
+            raise RuptureGeneratorError(
+                f"{path} is a version {version} fields file, and this version of "
+                f"rupture-generator reads version {FORMAT_VERSION}"
+            )
         try:
-            root = tree.dataset
             names = [str(name) for name in root["segment"].values]
             segments = {}
+            pulses = {}
+            geography = {}
             for name in names:
                 group = tree[name].dataset
+                missing = [v for v in (*_DERIVED, *_PULSES) if v not in group.data_vars]
+                if missing:
+                    raise KeyError(f"{name}/{missing[0]}")
                 geometry = Geometry(
                     nodes=group["nodes_km"].values,
                     occupied=group["occupied"].values.astype(bool),
@@ -211,6 +333,9 @@ def _read(path: Path | str) -> tuple[Realisation[SegmentRupture], str | None]:
                     roughness_km=group["roughness_km"].values,
                     statistics=attrs,
                 )
+                if stored:
+                    pulses[name] = Pulses(*(group[v].values for v in _PULSES))
+                    geography[name] = CellPlaces(*(group[v].values for v in _GEOGRAPHY))
             parents = (
                 {
                     name: str(parent) or None
@@ -238,13 +363,14 @@ def _read(path: Path | str) -> tuple[Realisation[SegmentRupture], str | None]:
             raise RuptureGeneratorError(
                 f"{path} has no {error}; it is not a fields file"
             ) from error
-    return Realisation(segments, crs, hypocentre, parents), record
+    return Realisation(segments, crs, hypocentre, parents), pulses, geography, record
 
 
 def fields_to_srf(source: Path | str, destination: Path | str) -> None:
     """Write the SRF of the rupture stored in a fields file.
 
-    The SRF's header comments keep the fields file's record of the draw.
+    The SRF's slip rates are the file's own pulses, and its header comments keep the
+    file's record of the draw.
 
     Parameters
     ----------
@@ -256,22 +382,26 @@ def fields_to_srf(source: Path | str, destination: Path | str) -> None:
     Raises
     ------
     RuptureGeneratorError
-        If ``source`` isn't a fields file, or the pulse kernel refuses a pulse.
+        If ``source`` isn't a fields file, its stored pulses do not fit its cells or
+        run end to end, or the pulse kernel refuses a pulse.
     OSError
         If reading or writing a file fails.
     """
-    realisation, record = _read(source)
+    realisation, pulses, _, record = _read(source, stored=True)
     write_rupture(
         str(destination),
         realisation,
         comments=() if record is None else record.splitlines(),
+        pulses=pulses,
     )
 
 
 __all__ = [
+    "FORMAT_VERSION",
     "RECORD_ATTRIBUTE",
     "SUFFIXES",
     "fields_to_srf",
     "read_fields",
+    "read_points",
     "write_fields",
 ]
