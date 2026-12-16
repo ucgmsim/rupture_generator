@@ -89,8 +89,8 @@ rupture front every ten seconds. [Open it in Rerun's web viewer](https://app.rer
 to a nearly level flat and down a second ramp, with depth stretched twice and California's
 coastline from [Natural Earth](https://www.naturalearthdata.com) at sea level. From the top:
 slip, with the rupture front every five seconds; rake on the unrolled sheet, about pure
-thrust, with arrows along the hanging wall's slip; and how far unrolling stretches each triangle of the surface, at most 2.7% over
-95% of the area. Rupture definition is in `examples/ventura.toml`*
+thrust, with arrows along the hanging wall's slip; and how far unrolling stretches each
+triangle of the surface, at most 2.7% over 95% of the area. Rupture definition is in `examples/ventura.toml`*
 
 ---
 

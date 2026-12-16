@@ -587,7 +587,9 @@ class PerFault:
     magnitudes : dict of str to float
         Each segment's moment magnitude, by name.
     rakes : dict of str to float
-        Each segment's mean rake in degrees, by name.
+        Each segment's mean rake in degrees, by name: from strike on a planar fault,
+        and on the unrolled sheet of a curved one
+        (:meth:`~rupture_generator.geometry.geometry.Geometry.rake_from_strike`).
     """
 
     type: Literal["per_fault"] = "per_fault"
@@ -655,7 +657,9 @@ class Finite:
     magnitude : float
         The event's moment magnitude.
     rake_deg : float
-        The mean rake in degrees, on every segment.
+        The mean rake in degrees, on every segment: from strike on a planar fault,
+        and on the unrolled sheet of a curved one
+        (:meth:`~rupture_generator.geometry.geometry.Geometry.rake_from_strike`).
     apportionment : ReferenceApportionment or SampledApportionment
         ``[source.apportionment]``, how the moment shares between components.
         ``reference`` when absent.

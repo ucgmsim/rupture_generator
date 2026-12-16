@@ -19,8 +19,9 @@ Each segment is a group of its own name, with its units in each variable's ``uni
   centres ``centres_km`` on ``(dip, strike, axis)``, and ``plane_cells`` on
   ``plane``;
 - for readers outside this package, each cell centre's WGS84 ``lon_deg`` and
-  ``lat_deg``, its ``strike_deg`` as a true azimuth, the value an SRF records, its
-  ``dip_deg`` and its ``area_km2``, on ``(dip, strike)``;
+  ``lat_deg``, its ``strike_deg`` as a true azimuth, the value an SRF records and
+  ``rake_deg`` is measured from, its ``dip_deg`` and its ``area_km2``, on
+  ``(dip, strike)``;
 - the pulses: ``slip_rate_m_s`` on ``sample``, every occupied cell's slip rate end to
   end in C order over ``(dip, strike)``, with ``pulse_offset`` and ``pulse_samples``
   on ``(dip, strike)``. Cell ``(i, j)`` slips at ``slip_rate_m_s[pulse_offset[i, j] :
