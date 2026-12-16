@@ -48,13 +48,21 @@ hero:
     uv run rupture-generator examples/beavan.toml /tmp/beavan.h5
     uv run --with pyvista --with matplotlib python docs/hero.py /tmp/beavan.h5 docs/images/beavan_slip.png
 
-# The README's turntable: one draw of the Maule example, circled, with Natural Earth's
-# coastline, which is fetched once to /tmp/naturalearth.
-orbit:
-    uv run rupture-generator examples/maule.toml /tmp/maule.h5
+# Natural Earth's coastline for the turntables, fetched once to /tmp/naturalearth.
+_coastline:
     mkdir -p /tmp/naturalearth
     test -f /tmp/naturalearth/ne_10m_coastline.zip || curl -sSfL -o /tmp/naturalearth/ne_10m_coastline.zip https://naciscdn.org/naturalearth/10m/physical/ne_10m_coastline.zip
+
+# The README's turntable: one draw of the Maule example, circled.
+orbit: _coastline
+    uv run rupture-generator examples/maule.toml /tmp/maule.h5
     uv run --with pyvista --with matplotlib --with imageio --with pyshp python docs/orbit.py /tmp/maule.h5 docs/images/maule_orbit.gif /tmp/naturalearth/ne_10m_coastline.zip
+
+# The README's turntable of the Ventura example: slip, rake and the stretch of unrolling,
+# from a low camera to show its S in section.
+orbit-ventura: _coastline
+    uv run rupture-generator examples/ventura.toml /tmp/ventura.h5
+    uv run --with pyvista --with matplotlib --with imageio --with pyshp python docs/orbit.py /tmp/ventura.h5 docs/images/ventura_orbit.gif /tmp/naturalearth/ne_10m_coastline.zip --contour 5 --exaggeration 2 --elevation 20 --coast-margin 15 --frames 60 --surface examples/cfm/Ventura.ts.gz
 
 # The recording the turntable links to: the same draw of the Maule example in Rerun.
 # The README opens it in Rerun's web viewer at the installed rerun-sdk's version,

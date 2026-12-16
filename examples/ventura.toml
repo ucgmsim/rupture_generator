@@ -1,0 +1,98 @@
+# A hypothetical Mw 7.35 rupture of the Pitas Point-Ventura blind thrust in the western
+# Transverse Ranges, California, from offshore Santa Barbara to east of Ventura. It is
+# not a past earthquake, and its parameters are not tuned to match any observations.
+#
+# The fault is S-shaped in section: a ramp dipping about 54 degrees from the surface to
+# 6 km, a nearly level flat at 7 to 8 km, and a second ramp dipping about 33 degrees to
+# 16 km. The shape is the ramp-flat model of Hubbard et al. (2014), as three preferred
+# faults of the SCEC Community Fault Model 7.0: the eastern Pitas Point fault, the
+# Ventura fault and the link between them. ventura_surface.py welds them into one sheet,
+# cfm/Ventura.ts.gz, in the model's own frame, UTM 11N on NAD27:
+#
+#   Hubbard, J. et al. (2014). Structure and seismic hazard of the Ventura Avenue
+#   anticline and Ventura fault, California: prospect for large, multisegment ruptures
+#   in the western Transverse Ranges. Bulletin of the Seismological Society of America
+#   104(3), 1070-1087. https://doi.org/10.1785/0120130125
+#
+#   Plesch, A. et al. (2007). Community Fault Model (CFM) for Southern California.
+#   Bulletin of the Seismological Society of America 97(6), 1793-1802.
+#   https://doi.org/10.1785/0120050211
+#   Data: https://doi.org/10.5281/zenodo.13685611
+#
+# The sheet unrolls with 2.7% stretch at the 95th percentile of its area.
+#
+# The magnitude is the dip-slip relation of Leonard (2010), Mw = 4.00 + log10(A), at the
+# charted area A of 2,242 km2:
+#
+#   Leonard, M. (2010). Earthquake fault scaling: self-consistent relating of rupture
+#   length, width, average displacement, and moment release. Bulletin of the
+#   Seismological Society of America 100(5A), 1971-1988.
+#   https://doi.org/10.1785/0120090189
+#
+# The rake is pure thrust, 90 degrees on the unrolled sheet, so slip runs up the sheet
+# round both bends. On 15% of the area, all of it on the flat, the mesh dips gently
+# against the fault's northward dip. Strike turns round there, and so does the rake an SRF
+# records, which leaves slip going the same way.
+#
+# The hypocentre is a longitude and latitude on the lower ramp of the Ventura fault,
+# 13 km down. The medium is northridge.toml's, and every other field model is the
+# library's default.
+#
+# Gridded at 0.1 km, about 5.4 seconds and 1.1 GB of memory to generate (`just bench`
+# measures both).
+
+seed = 20261216
+
+[geometry]
+path = "cfm/Ventura.ts.gz"
+crs = "EPSG:26711"
+spacing_km = 0.1
+
+[hypocentre]
+segment = "Ventura"
+longitude_deg = -119.289
+latitude_deg = 34.520
+
+[medium]
+bottom_depth_km = [
+    0.5,
+    1.5,
+    4.0,
+    27.0,
+    60.0,
+    165.0,
+    1000.0,
+]
+shear_speed_km_s = [
+    1.0,
+    2.0,
+    3.2,
+    3.6,
+    3.9,
+    4.67,
+    4.73,
+]
+density_g_cm3 = [
+    2.1,
+    2.4,
+    2.7,
+    2.8,
+    2.9,
+    3.2,
+    3.3,
+]
+
+[source]
+type = "finite"
+magnitude = 7.35
+rake_deg = 90.0
+
+[pulse]
+dt_s = 0.005
+
+[pulse.beta]
+type = "ramp"
+centre_km = 2.0
+half_width_km = 1.0
+shallow = 0.5
+deep = 0.13

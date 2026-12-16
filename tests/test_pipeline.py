@@ -208,7 +208,10 @@ def test_settings_on_one_segment_leave_the_others_alone(scenario, ruptures):
         assert np.array_equal(
             getattr(ruptures[root], field), getattr(drawn[root], field)
         )
-    assert np.all(drawn[other].rake_deg == scenario.sources[other].rake_deg)
+    # To round-off, which measuring a plane's rake from strike leaves.
+    np.testing.assert_allclose(
+        drawn[other].rake_deg, scenario.sources[other].rake_deg, atol=1e-6
+    )
     # Each model draws from a generator of its own. The other fields never change.
     for field in FIELDS:
         if field != "rake_deg":

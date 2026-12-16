@@ -15,9 +15,8 @@ need not hold a grid.
 
 Each point's strike is its cell's own, which
 :func:`~rupture_generator.geometry.crs.cell_lon_lat_strike` turns from
-:attr:`Geometry.strike` into a true azimuth. Rake, measured from strike, means the same
-however the chart's grid lies, and no strike includes the projection's grid
-convergence.
+:attr:`Geometry.strike` into a true azimuth, so no strike includes the projection's grid
+convergence. Each point's rake is measured from that strike.
 """
 
 import dataclasses
