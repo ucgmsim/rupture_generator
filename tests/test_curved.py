@@ -259,3 +259,22 @@ def test_a_surface_outside_the_frame_is_refused():
         RuptureGeneratorError, match=r"EPSG:32612 .* the faults 'Hikurangi' lie outside"
     ):
         rupture_config.build(_loaded("hikurangi", crs="EPSG:32612"))
+
+
+def test_ventura_slips_up_its_sheet_where_the_flat_dips_back():
+    loaded = rupture_config.load(EXAMPLES / "ventura.toml")
+    loaded = dataclasses.replace(
+        loaded, geometry=dataclasses.replace(loaded.geometry, spacing_km=1.0)
+    )
+    chart = rupture_config.build(loaded).realisation["Ventura"]
+    strike, dip = chart.strike, np.radians(chart.dip_deg)
+    rake = np.radians(chart.rake_from_strike(np.full(chart.cells, 90.0)))
+    # Plan components of slip, from the strike, dip and rake an SRF records.
+    right = np.stack([strike[..., 1], -strike[..., 0]], -1)
+    slip = np.cos(rake)[..., None] * strike
+    slip -= (np.sin(rake) * np.cos(dip))[..., None] * right
+    up_chart = (chart.nodes[:-1, :-1] - chart.nodes[1:, :-1])[..., :2]
+    on_fault = chart.occupied
+    against_strike = np.sum(-right * up_chart, axis=-1) < 0.0
+    assert against_strike[on_fault].mean() > 0.1
+    assert np.all(np.sum(slip * up_chart, axis=-1)[on_fault] > 0.0)

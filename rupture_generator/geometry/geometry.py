@@ -243,6 +243,61 @@ class Geometry:
         east = np.broadcast_to([1.0, 0.0], direction.shape)
         return np.divide(direction, size, out=east.copy(), where=size > 0)
 
+    def rake_from_strike(self, rake_deg: CellArray) -> CellArray:
+        """Turn rakes measured on the sheet into rakes from each cell's own strike.
+
+        A rake on the sheet is measured from the chart's ``j`` axis, taken the way that
+        puts the sheet's dip to its right: 90 degrees slips straight up the chart. A
+        curved surface's chart is its unrolled sheet, so one rake there is one direction
+        that the surface carries round its bends. Strike can't do that: it has no
+        value on a level cell, and turns by 180 degrees between cells that dip gently
+        either way.
+
+        On a plane the two rakes are the same. Elsewhere they differ by the angle from
+        the cell's strike to the ``j`` axis, in the cell's plane. Where the sheet passes
+        vertical, strike's hanging wall is the sheet's footwall, which slips the
+        opposite way, so the rake there comes out mirrored too. The sheet's hanging wall
+        is the one that strike gives most of its area.
+
+        Parameters
+        ----------
+        rake_deg : CellArray
+            Rakes on the sheet in degrees, ``(n_i, n_j)``.
+
+        Returns
+        -------
+        CellArray
+            Rakes from :attr:`strike` in degrees, which aren't wrapped.
+        """
+        p = self.nodes * np.array([1.0, 1.0, -1.0])
+        axis = p[:-1, 1:] - p[:-1, :-1] + p[1:, 1:] - p[1:, :-1]
+        up_chart = p[:-1, :-1] - p[1:, :-1] + p[:-1, 1:] - p[1:, 1:]
+        normal = np.cross(axis, up_chart)
+        length = np.linalg.norm(normal, axis=-1, keepdims=True)
+        normal = np.divide(normal, length, out=np.zeros_like(normal), where=length > 0)
+        east, north = self.strike[..., 0], self.strike[..., 1]
+        # The normal into strike's hanging wall points up and to the right of strike.
+        side = np.where(
+            normal[..., 0] * north - normal[..., 1] * east + normal[..., 2] < 0.0,
+            -1.0,
+            1.0,
+        )
+        sheet = -1.0 if np.sum(side * self.areas_km2, where=self.occupied) < 0 else 1.0
+        # Up dip is that normal crossed with strike.
+        up_dip = side[..., None] * np.stack(
+            [
+                -normal[..., 2] * north,
+                normal[..., 2] * east,
+                normal[..., 0] * north - normal[..., 1] * east,
+            ],
+            axis=-1,
+        )
+        along = axis[..., 0] * east + axis[..., 1] * north
+        offset_deg = np.degrees(
+            np.arctan2(sheet * np.sum(axis * up_dip, axis=-1), sheet * along)
+        )
+        return offset_deg + np.where(side == sheet, rake_deg, 180.0 - rake_deg)
+
     @functools.cached_property
     def spacing_km(self) -> tuple[float, float]:
         """tuple[float, float]: The chart's ``(strike, dip)`` spacing in kilometres.

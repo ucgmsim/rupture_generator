@@ -82,7 +82,8 @@ class SegmentRupture:
     rise_time_s : CellArray
         Rise time, in seconds.
     rake_deg : CellArray
-        Rake, in degrees.
+        Rake from each cell's own strike, in degrees, as an SRF records it. The models
+        draw it on the sheet, and :meth:`Geometry.rake_from_strike` turns it.
     onset_s : CellArray
         When each subfault starts to move, in seconds from the hypocentre's onset.
     speed_km_s : CellArray
@@ -297,7 +298,9 @@ def generate_segment(
         "finite, non-negative values",
     )
     rake = model.rake(context, streams["rake"])
-    rake_deg = check_cells(geometry, "rake", rake.values, np.isfinite, "finite values")
+    rake_deg = geometry.rake_from_strike(
+        check_cells(geometry, "rake", rake.values, np.isfinite, "finite values")
+    )
     speed = model.speed(context, slip, streams["speed"])
     speed_km_s = check_cells(
         geometry,

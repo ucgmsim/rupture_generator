@@ -3,7 +3,10 @@
 Slip is in :mod:`hero`'s bands, the heavy black lines are the rupture front every
 :data:`CONTOUR_S` seconds, and depth is stretched :data:`DEPTH_EXAGGERATION` times so a
 shallow-dipping interface shows its shape. ``--contour``, ``--exaggeration``,
-``--elevation``, ``--coast-margin`` and ``--frames`` change these for a smaller or steeper fault. Only the fault's own cells are drawn: a
+``--elevation``, ``--coast-margin`` and ``--frames`` change these for a smaller or steeper fault.
+``--surface`` stacks two more views of a curved fault under slip, on the same camera:
+the rake measured on its unrolled sheet, and how far unrolling stretches each triangle
+of the TSurf file it was charted from. Only the fault's own cells are drawn: a
 curved surface's chart leaves the rest of its rectangle unoccupied. An optional
 coastline shapefile, such as Natural Earth's (public domain,
 https://www.naturalearthdata.com), is drawn at sea level within
@@ -16,15 +19,19 @@ and runs this on its fields file, and ``just orbit-ventura`` does
 """
 
 import argparse
+import gzip
 
 import numpy as np
 import pyproj
 import pyvista as pv
 import shapefile
 from hero import _slip_bands
+from matplotlib.colors import LinearSegmentedColormap, ListedColormap
 from vtkmodules.vtkRenderingCore import vtkMapper
 
 from rupture_generator import read_fields
+from rupture_generator.geometry.surface import flatten, read_tsurf, sheet_stretch
+from rupture_generator.rupture.generator import SegmentRupture
 
 COAST_MARGIN_KM = 150.0
 """How far past the fault's plan extent the coastline runs."""
@@ -43,7 +50,92 @@ FRAMES = 180
 FPS = 12
 """The turntable's frame rate: a turn takes ``FRAMES / FPS`` seconds."""
 WINDOW_PX = (960, 640)
-"""The animation's size."""
+"""The animation's size, with one view."""
+STACKED_PX = (960, 1290)
+"""The animation's size, with three."""
+RAKE_HALF_RANGE_DEG = 45.0
+"""How far either side of the mean rake its bands run."""
+RAKE_BANDS = 9
+"""How many rake bands: odd, so one is centred on the mean."""
+STRETCH_LIMIT_PERCENT = 5.0
+"""Where the stretch bands end, the most a chart may have over 95% of its area."""
+STRETCH_BANDS = 10
+"""How many stretch bands."""
+
+
+def _bands(colours: list[str], count: int) -> ListedColormap:
+    """``count`` flat bands along a ramp through ``colours``."""
+    ramp = LinearSegmentedColormap.from_list("ramp", colours)
+    return ListedColormap(ramp(np.linspace(0.0, 1.0, count)))
+
+
+def _sheet_rake_deg(rupture: SegmentRupture) -> np.ndarray:
+    """The rake on the sheet, undoing :meth:`Geometry.rake_from_strike`.
+
+    In each cell that is a sign and an offset, which 0 and 1 degree give away.
+    """
+    from_strike = rupture.geometry.rake_from_strike
+    offset = from_strike(np.zeros(rupture.geometry.cells))
+    sign = from_strike(np.ones(rupture.geometry.cells)) - offset
+    return (rupture.rake_deg - offset) * sign
+
+
+def _stretched(path: str, centre: np.ndarray, exaggeration: float) -> list[pv.PolyData]:
+    """Each sheet of a TSurf file with its triangles' stretch in percent, in the
+    meshes' centred frame."""
+    opened = gzip.open if path.endswith(".gz") else open
+    with opened(path, "rt") as handle:
+        surfaces = read_tsurf(handle)
+    meshes = []
+    for vertices, triangles in surfaces.values():
+        stretch, _ = sheet_stretch(vertices, triangles, flatten(vertices, triangles))
+        points = vertices * np.array([1.0, 1.0, -exaggeration]) - centre
+        mesh = pv.PolyData.from_regular_faces(points, triangles)
+        mesh.cell_data["stretch"] = 100.0 * stretch
+        meshes.append(mesh)
+    return meshes
+
+
+def _draw(
+    plotter: pv.Plotter,
+    meshes: list,
+    scalars: str,
+    cmap: ListedColormap,
+    clim: tuple[float, float],
+    title: str,
+    above: object = None,
+) -> None:
+    """Add a fault's meshes to the current view in bands, with their colour bar.
+
+    Values past the last band are drawn in ``above``, or in its colour without one.
+    """
+    whole = float((clim[1] - clim[0]) / cmap.N).is_integer()
+    for number, mesh in enumerate(meshes):
+        plotter.add_mesh(
+            mesh,
+            scalars=scalars,
+            cmap=cmap,
+            clim=clim,
+            above_color=above,
+            ambient=0.55,
+            diffuse=0.5,
+            specular=0.0,
+            show_scalar_bar=number == 0,
+            scalar_bar_args={
+                "title": title,
+                "color": "black",
+                "vertical": True,
+                "position_x": 0.86,
+                "position_y": 0.2,
+                "width": 0.07,
+                "height": 0.6,
+                "n_labels": cmap.N + 1,
+                "fmt": "%.0f" if whole else "%.1f",
+                "above_label": "",
+                "title_font_size": 18,
+                "label_font_size": 16,
+            },
+        )
 
 
 def _faults(
@@ -63,6 +155,7 @@ def _faults(
         )
         # A structured grid numbers its cells with the first index varying first.
         grid.cell_data["slip"] = rupture.slip_m.ravel(order="F")
+        grid.cell_data["rake"] = _sheet_rake_deg(rupture).ravel(order="F")
         grid.cell_data["onset"] = rupture.onset_s.ravel(order="F")
         meshes.append(
             grid.extract_cells(np.flatnonzero(geometry.occupied.ravel(order="F")))
@@ -116,6 +209,7 @@ def main(
     elevation_deg: float = ELEVATION_DEG,
     coast_margin_km: float = COAST_MARGIN_KM,
     frames: int = FRAMES,
+    surface: str | None = None,
 ) -> None:
     """Draw the fields file ``source`` turning, and save the animation as ``output``.
 
@@ -137,69 +231,75 @@ def main(
         How far past the fault's plan extent the coastline runs.
     frames : int
         How many frames make one turn.
+    surface : str, optional
+        The TSurf file the fault was charted from, to add the rake and stretch views.
     """
     meshes, centre, crs = _faults(source, exaggeration)
     slips = np.concatenate([mesh.cell_data["slip"] for mesh in meshes])
     onsets = np.concatenate([mesh.cell_data["onset"] for mesh in meshes])
     levels = np.arange(contour_s, onsets.max(), contour_s)
     cmap, clim = _slip_bands(slips)
-    whole = float((clim[1] - clim[0]) / cmap.N).is_integer()
 
     # Lines lying on a face would flicker in and out of it without an offset.
     vtkMapper.SetResolveCoincidentTopologyToPolygonOffset()
-    plotter = pv.Plotter(off_screen=True, window_size=WINDOW_PX)
+    views = 1 if surface is None else 3
+    plotter = pv.Plotter(
+        off_screen=True,
+        shape=(views, 1),
+        border=False,
+        window_size=WINDOW_PX if surface is None else STACKED_PX,
+    )
     plotter.set_background("white")
-    for number, mesh in enumerate(meshes):
-        plotter.add_mesh(
-            mesh,
-            scalars="slip",
-            cmap=cmap,
-            clim=clim,
-            above_color=tuple(cmap.get_over()),
-            ambient=0.55,
-            diffuse=0.5,
-            specular=0.0,
-            show_scalar_bar=number == 0,
-            scalar_bar_args={
-                "title": "Slip (m)",
-                "color": "black",
-                "vertical": True,
-                "position_x": 0.86,
-                "position_y": 0.2,
-                "width": 0.07,
-                "height": 0.6,
-                "n_labels": cmap.N + 1,
-                "fmt": "%.0f" if whole else "%.1f",
-                "above_label": "",
-                "title_font_size": 18,
-                "label_font_size": 16,
-            },
-        )
+    _draw(plotter, meshes, "slip", cmap, clim, "Slip (m)", tuple(cmap.get_over()))
+    for mesh in meshes:
         contours = mesh.cell_data_to_point_data().contour(levels, scalars="onset")
         if contours.n_points:
             plotter.add_mesh(
                 contours, color="black", line_width=CONTOUR_WIDTH_PX, lighting=False
             )
+    if surface is not None:
+        rakes = np.concatenate([mesh.cell_data["rake"] for mesh in meshes])
+        mean = 5.0 * round(float(rakes.mean()) / 5.0)
+        plotter.subplot(1, 0)
+        _draw(
+            plotter,
+            meshes,
+            "rake",
+            _bands(["#2166ac", "#f4f4f4", "#b2182b"], RAKE_BANDS),
+            (mean - RAKE_HALF_RANGE_DEG, mean + RAKE_HALF_RANGE_DEG),
+            "Rake (deg)",
+        )
+        plotter.subplot(2, 0)
+        blues = _bands(
+            ["#f7fbff", "#c6dbef", "#6baed6", "#2171b5", "#08306b"], STRETCH_BANDS
+        )
+        _draw(
+            plotter,
+            _stretched(surface, centre, exaggeration),
+            "stretch",
+            blues,
+            (0.0, STRETCH_LIMIT_PERCENT),
+            "Stretch (%)",
+            "black",
+        )
 
     if coast is not None:
-        plotter.add_mesh(
-            _coast(coast, crs, centre, meshes, coast_margin_km),
-            color="dimgray",
-            line_width=COAST_WIDTH_PX,
-            lighting=False,
-        )
+        lines = _coast(coast, crs, centre, meshes, coast_margin_km)
+        for view in range(views):
+            plotter.subplot(view, 0)
+            plotter.add_mesh(
+                lines, color="dimgray", line_width=COAST_WIDTH_PX, lighting=False
+            )
     elevation = np.radians(elevation_deg)
     reach = float(
         np.ptp(np.concatenate([mesh.points for mesh in meshes]), axis=0).max()
     )
-    plotter.camera.up = (0.0, 0.0, 1.0)
     plotter.open_gif(output, fps=FPS)
     for azimuth in np.linspace(0.0, 2.0 * np.pi, frames, endpoint=False):
         # From the south first, then round anticlockwise seen from above.
         # The meshes are centred on their bounding box, which the camera circles.
         # Only the direction matters: reset_camera backs off to fit the fault.
-        plotter.camera.focal_point = (0.0, 0.0, 0.0)
-        plotter.camera.position = tuple(
+        position = (
             10.0
             * reach
             * np.array(
@@ -210,8 +310,13 @@ def main(
                 ]
             )
         )
-        plotter.reset_camera()
-        plotter.camera.zoom(1.15)
+        for view in range(views):
+            plotter.subplot(view, 0)
+            plotter.camera.up = (0.0, 0.0, 1.0)
+            plotter.camera.focal_point = (0.0, 0.0, 0.0)
+            plotter.camera.position = tuple(position)
+            plotter.reset_camera()
+            plotter.camera.zoom(1.15 if views == 1 else 1.3)
         plotter.write_frame()
     plotter.close()
 
@@ -230,4 +335,5 @@ if __name__ == "__main__":
         "--coast-margin", dest="coast_margin_km", type=float, default=COAST_MARGIN_KM
     )
     parser.add_argument("--frames", type=int, default=FRAMES)
+    parser.add_argument("--surface")
     main(**vars(parser.parse_args()))

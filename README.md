@@ -83,13 +83,14 @@ interface, at 5 km resolution for visualisation purposes, with depth stretched t
 [Natural Earth](https://www.naturalearthdata.com) at sea level. The black lines are the
 rupture front every ten seconds. [Open it in Rerun's web viewer](https://app.rerun.io/version/0.38.1/?url=https://raw.githubusercontent.com/ucgmsim/rupture_generator/master/docs/maule.rrd) to see an interactive 3D model. Rupture definition is in `examples/maule.toml`*
 
-![Slip on the S-shaped Pitas Point-Ventura thrust beneath the Californian coast, the camera circling it](https://raw.githubusercontent.com/ucgmsim/rupture_generator/master/docs/images/ventura_orbit.gif)
+![Slip, rake and stretch on the S-shaped Pitas Point-Ventura thrust beneath the Californian coast, the camera circling it](https://raw.githubusercontent.com/ucgmsim/rupture_generator/master/docs/images/ventura_orbit.gif)
 
 *A hypothetical Mw 7.35 rupture of the Pitas Point-Ventura thrust, which steps from a ramp
 to a nearly level flat and down a second ramp, with depth stretched twice and California's
-coastline from [Natural Earth](https://www.naturalearthdata.com) at sea level. The black
-lines are the rupture front every five seconds. Rupture definition is in
-`examples/ventura.toml`*
+coastline from [Natural Earth](https://www.naturalearthdata.com) at sea level. From the top:
+slip, with the rupture front every five seconds; rake on the unrolled sheet, about pure
+thrust; and how far unrolling stretches each triangle of the surface, at most 2.7% over
+95% of the area. Rupture definition is in `examples/ventura.toml`*
 
 ---
 
@@ -234,6 +235,13 @@ and rescales the components to the event's moment. The shares within a component
 fixed, so the mean slip within a component stays the same and no segment's moment can
 reach zero. The draw has its own stream from the seed, so it leaves the random numbers
 of every other draw, such as a `sampled` propagation's tree, as they were.
+
+`rake_deg` is measured from strike on a planar fault. On a curved one it's measured on the
+unrolled sheet, where 90 degrees slips straight up the sheet, and the surface carries that
+direction round its bends. Each cell's own strike can't serve, because it turns by 180
+degrees wherever a nearly level surface dips back. The outputs record each cell's rake from
+its own strike, as an SRF needs, so on a curved fault they differ from the `rake_deg` here.
+
 `[propagation.model]` is the jump model (Shaw & Dieterich, 2007). The model gives
 every gap a probability that the rupture jumps it, which picks a `sampled` or
 `likeliest` tree. It also sets the widest gap each jump can cross. Among the pairs of
@@ -383,13 +391,8 @@ pull request against the base branch and posts the comparison.
 - A curved interface's grid is regular on the unrolled sheet and can't follow a
   curving strike. The correlation lengths' strike and dip axes turn from the local
   strike and dip by 28 degrees on the NZ Community Fault Model's Hikurangi interface
-  and 13 on Puysegur, for all but the most turned twentieth of the area. Rake is
-  measured from each cell's own strike and is unaffected.
-- Where an interface lies nearly flat and its mesh dips locally the other way, the cell's
-  strike turns by 180 degrees, and a constant rake slips that cell the opposite way:
-  on the Hikurangi interface charted at 5 km, 1% of the area, at 3 km depth with
-  dips under 1.3 degrees, and on the Pitas Point-Ventura thrust's flat, 15% of the
-  area, at 7 to 8 km depth.
+  and 13 on Puysegur, for all but the most turned twentieth of the area. Rake turns
+  with them, because it's measured on the sheet.
 - A TSurf file must be in the config's `crs`.
 - Aspects of the Graves and Pitarka method aren't yet implemented. The main
   holdout is roughness which is implemented in an upcoming release.

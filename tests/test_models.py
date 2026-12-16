@@ -87,7 +87,8 @@ def test_a_function_serves_as_a_model(scenario, ruptures):
 
     drawn = _generate(scenario, dataclasses.replace(scenario.model, rake=level))
     for name, rupture in drawn.items():
-        assert np.all(rupture.rake_deg == 42.0)
+        # These faults are planes, where the sheet's rake is strike's to round-off.
+        np.testing.assert_allclose(rupture.rake_deg, 42.0, atol=1e-6)
         assert np.array_equal(rupture.onset_s, ruptures[name].onset_s)
 
 

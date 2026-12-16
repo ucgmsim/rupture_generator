@@ -198,7 +198,7 @@ class SegmentSource:
     moment_nm : float
         The segment's seismic moment in newton-metres. Positive.
     rake_deg : float
-        The segment's mean rake in degrees.
+        The segment's mean rake in degrees, on the sheet of a curved fault.
     """
 
     moment_nm: float
@@ -225,7 +225,7 @@ def segment_source(magnitude: float, rake_deg: float) -> SegmentSource:
     magnitude : float
         The segment's moment magnitude.
     rake_deg : float
-        The segment's mean rake in degrees.
+        The segment's mean rake in degrees, on the sheet of a curved fault.
 
     Returns
     -------

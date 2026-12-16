@@ -262,7 +262,9 @@ class RakeModel(Protocol):
         Returns
         -------
         Drawn
-            Rake in degrees.
+            Rake on the sheet in degrees, from the chart's ``j`` axis, which
+            :meth:`Geometry.rake_from_strike` explains. On a plane it's the rake from
+            strike.
         """
         ...
 
@@ -965,7 +967,7 @@ class GaussianRake:
         Returns
         -------
         Drawn
-            Rake in degrees.
+            Rake on the sheet in degrees.
         """
         latent, _ = embed(self.noise, context.geometry, context.source.magnitude).draw(
             rng

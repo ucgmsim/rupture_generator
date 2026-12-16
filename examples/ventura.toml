@@ -29,11 +29,10 @@
 #   Seismological Society of America 100(5A), 1971-1988.
 #   https://doi.org/10.1785/0120090189
 #
-# The rake is pure thrust, 90 degrees, from each cell's own strike. On 15% of the area,
-# all of it on the flat, the mesh dips gently against the fault's northward dip. Strike
-# turns by about 180 degrees there and the hanging wall slips backwards. With uniform
-# slip, the net moment tensor is then 0.69 of the summed scalar moment, against 0.79 if
-# every cell slipped towards one heading. See the README's known limits.
+# The rake is pure thrust, 90 degrees on the unrolled sheet, so slip runs up the sheet
+# round both bends. On 15% of the area, all of it on the flat, the mesh dips gently
+# against the fault's northward dip. Strike turns round there, and so does the rake an SRF
+# records, which leaves slip going the same way.
 #
 # The hypocentre is a longitude and latitude on the lower ramp of the Ventura fault,
 # 13 km down. The medium is northridge.toml's, and every other field model is the

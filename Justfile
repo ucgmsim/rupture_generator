@@ -56,11 +56,12 @@ orbit:
     test -f /tmp/naturalearth/ne_10m_coastline.zip || curl -sSfL -o /tmp/naturalearth/ne_10m_coastline.zip https://naciscdn.org/naturalearth/10m/physical/ne_10m_coastline.zip
     uv run --with pyvista --with matplotlib --with imageio --with pyshp python docs/orbit.py /tmp/maule.h5 docs/images/maule_orbit.gif /tmp/naturalearth/ne_10m_coastline.zip
 
-# The README's turntable of the Ventura example, from a low camera to show its S in
-# section. Run `just orbit` first, which fetches the coastline.
+# The README's turntable of the Ventura example: slip, rake and the stretch of unrolling,
+# from a low camera to show its S in section. Run `just orbit` first, which fetches the
+# coastline.
 orbit-ventura:
     uv run rupture-generator examples/ventura.toml /tmp/ventura.h5
-    uv run --with pyvista --with matplotlib --with imageio --with pyshp python docs/orbit.py /tmp/ventura.h5 docs/images/ventura_orbit.gif /tmp/naturalearth/ne_10m_coastline.zip --contour 5 --exaggeration 2 --elevation 20 --coast-margin 15 --frames 90
+    uv run --with pyvista --with matplotlib --with imageio --with pyshp python docs/orbit.py /tmp/ventura.h5 docs/images/ventura_orbit.gif /tmp/naturalearth/ne_10m_coastline.zip --contour 5 --exaggeration 2 --elevation 20 --coast-margin 15 --frames 60 --surface examples/cfm/Ventura.ts.gz
 
 # The recording the turntable links to: the same draw of the Maule example in Rerun.
 # The README opens it in Rerun's web viewer at the installed rerun-sdk's version,
