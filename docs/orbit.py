@@ -2,9 +2,7 @@
 
 Slip is in :mod:`hero`'s bands, the heavy black lines are the rupture front every
 :data:`CONTOUR_S` seconds, and depth is stretched :data:`DEPTH_EXAGGERATION` times so a
-shallow-dipping interface shows its shape. ``--contour``, ``--exaggeration``,
-``--elevation``, ``--coast-margin`` and ``--frames`` change these for a smaller or
-steeper fault. ``--surface`` stacks two more views of a curved fault under slip, on the
+shallow-dipping interface shows its shape. ``--surface`` stacks two more views of a curved fault under slip, on the
 same camera: the rake measured on its unrolled sheet, with arrows along the hanging
 wall's slip, and how far unrolling stretches each triangle of the TSurf file it was
 charted from. Only the fault's own cells are drawn: a curved surface's chart leaves the
@@ -21,6 +19,7 @@ and runs this on its fields file, and ``just orbit-ventura`` does
 
 import argparse
 import gzip
+from collections.abc import Iterable, Mapping, Sequence
 
 import numpy as np
 import pyproj
@@ -31,7 +30,12 @@ from matplotlib.colors import LinearSegmentedColormap, ListedColormap
 from vtkmodules.vtkRenderingCore import vtkMapper
 
 from rupture_generator import read_fields
-from rupture_generator.geometry.surface import flatten, read_tsurf, sheet_stretch
+from rupture_generator.geometry.surface import (
+    MAXIMUM_STRETCH,
+    flatten,
+    read_tsurf,
+    sheet_stretch,
+)
 from rupture_generator.rupture.generator import SegmentRupture
 
 COAST_MARGIN_KM = 150.0
@@ -62,8 +66,6 @@ ARROWS_ALONG = 22
 """How many slip arrows fit along the longest side of a fault's chart."""
 ARROW_FILL = 0.85
 """An arrow's length, as a share of the gap between arrows."""
-STRETCH_LIMIT_PERCENT = 5.0
-"""Where the stretch bands end, the most a chart may have over 95% of its area."""
 STRETCH_BANDS = 10
 """How many stretch bands."""
 
@@ -74,19 +76,8 @@ def _bands(colours: list[str], count: int) -> ListedColormap:
     return ListedColormap(ramp(np.linspace(0.0, 1.0, count)))
 
 
-def _sheet_rake_deg(rupture: SegmentRupture) -> np.ndarray:
-    """The rake on the sheet, undoing :meth:`Geometry.rake_from_strike`.
-
-    In each cell that is a sign and an offset, which 0 and 1 degree give away.
-    """
-    from_strike = rupture.geometry.rake_from_strike
-    offset = from_strike(np.zeros(rupture.geometry.cells))
-    sign = from_strike(np.ones(rupture.geometry.cells)) - offset
-    return (rupture.rake_deg - offset) * sign
-
-
 def _slip_arrows(
-    ruptures: list[SegmentRupture], centre: np.ndarray, exaggeration: float
+    ruptures: Iterable[SegmentRupture], centre: np.ndarray, exaggeration: float
 ) -> pv.PolyData:
     """Arrows of one length along the hanging wall's slip, on a thinned grid of cells,
     in the meshes' centred frame.
@@ -145,12 +136,12 @@ def _stretched(path: str, centre: np.ndarray, exaggeration: float) -> list[pv.Po
 
 def _draw(
     plotter: pv.Plotter,
-    meshes: list,
+    meshes: Sequence[pv.DataSet],
     scalars: str,
     cmap: ListedColormap,
     clim: tuple[float, float],
     title: str,
-    above: object = None,
+    above: str | tuple[float, ...] | None = None,
 ) -> None:
     """Add a fault's meshes to the current view in bands, with their colour bar.
 
@@ -186,15 +177,15 @@ def _draw(
 
 
 def _faults(
-    path: str, exaggeration: float
-) -> tuple[list[pv.UnstructuredGrid], np.ndarray, pyproj.CRS]:
-    """Each segment's occupied cells, with slip and onset, centred and stretched.
+    ruptures: Mapping[str, SegmentRupture], exaggeration: float
+) -> tuple[list[pv.UnstructuredGrid], np.ndarray]:
+    """Each segment's occupied cells, with slip, rake on the sheet and onset, centred
+    and stretched.
 
-    Also the centre taken off, in the projected CRS's kilometres, and that CRS.
+    Also the centre taken off, in the projected CRS's kilometres.
     """
-    realisation = read_fields(path)
     meshes = []
-    for rupture in realisation.values():
+    for rupture in ruptures.values():
         geometry = rupture.geometry
         nodes = geometry.nodes
         grid = pv.StructuredGrid(
@@ -202,7 +193,9 @@ def _faults(
         )
         # A structured grid numbers its cells with the first index varying first.
         grid.cell_data["slip"] = rupture.slip_m.ravel(order="F")
-        grid.cell_data["rake"] = _sheet_rake_deg(rupture).ravel(order="F")
+        grid.cell_data["rake"] = geometry.rake_on_sheet(rupture.rake_deg).ravel(
+            order="F"
+        )
         grid.cell_data["onset"] = rupture.onset_s.ravel(order="F")
         meshes.append(
             grid.extract_cells(np.flatnonzero(geometry.occupied.ravel(order="F")))
@@ -211,7 +204,7 @@ def _faults(
     centre = 0.5 * (points.min(axis=0) + points.max(axis=0))
     for mesh in meshes:
         mesh.points -= centre
-    return meshes, centre, realisation.crs
+    return meshes, centre
 
 
 def _coast(
@@ -249,14 +242,14 @@ def _coast(
 def main(
     source: str,
     output: str,
-    coast: str | None = None,
+    coast: str | None,
     *,
-    contour_s: float = CONTOUR_S,
-    exaggeration: float = DEPTH_EXAGGERATION,
-    elevation_deg: float = ELEVATION_DEG,
-    coast_margin_km: float = COAST_MARGIN_KM,
-    frames: int = FRAMES,
-    surface: str | None = None,
+    contour_s: float,
+    exaggeration: float,
+    elevation_deg: float,
+    coast_margin_km: float,
+    frames: int,
+    surface: str | None,
 ) -> None:
     """Draw the fields file ``source`` turning, and save the animation as ``output``.
 
@@ -281,7 +274,8 @@ def main(
     surface : str, optional
         The TSurf file the fault was charted from, to add the rake and stretch views.
     """
-    meshes, centre, crs = _faults(source, exaggeration)
+    ruptures = read_fields(source)
+    meshes, centre = _faults(ruptures, exaggeration)
     slips = np.concatenate([mesh.cell_data["slip"] for mesh in meshes])
     onsets = np.concatenate([mesh.cell_data["onset"] for mesh in meshes])
     levels = np.arange(contour_s, onsets.max(), contour_s)
@@ -317,7 +311,7 @@ def main(
             "Rake (deg)",
         )
         plotter.add_mesh(
-            _slip_arrows(list(read_fields(source).values()), centre, exaggeration),
+            _slip_arrows(ruptures.values(), centre, exaggeration),
             color="black",
             lighting=False,
         )
@@ -330,13 +324,13 @@ def main(
             _stretched(surface, centre, exaggeration),
             "stretch",
             blues,
-            (0.0, STRETCH_LIMIT_PERCENT),
+            (0.0, 100.0 * MAXIMUM_STRETCH),
             "Stretch (%)",
             "black",
         )
 
     if coast is not None:
-        lines = _coast(coast, crs, centre, meshes, coast_margin_km)
+        lines = _coast(coast, ruptures.crs, centre, meshes, coast_margin_km)
         for view in range(views):
             plotter.subplot(view, 0)
             plotter.add_mesh(
@@ -375,17 +369,43 @@ def main(
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("source")
-    parser.add_argument("output")
-    parser.add_argument("coast", nargs="?")
-    parser.add_argument("--contour", dest="contour_s", type=float, default=CONTOUR_S)
-    parser.add_argument("--exaggeration", type=float, default=DEPTH_EXAGGERATION)
+    parser.add_argument("source", help="fields file to draw")
+    parser.add_argument("output", help="GIF to save")
+    parser.add_argument("coast", nargs="?", help="coastline shapefile, or its zip")
     parser.add_argument(
-        "--elevation", dest="elevation_deg", type=float, default=ELEVATION_DEG
+        "--contour",
+        dest="contour_s",
+        type=float,
+        default=CONTOUR_S,
+        help="seconds between rupture fronts (default: %(default)s)",
     )
     parser.add_argument(
-        "--coast-margin", dest="coast_margin_km", type=float, default=COAST_MARGIN_KM
+        "--exaggeration",
+        type=float,
+        default=DEPTH_EXAGGERATION,
+        help="times depth is stretched (default: %(default)s)",
     )
-    parser.add_argument("--frames", type=int, default=FRAMES)
-    parser.add_argument("--surface")
+    parser.add_argument(
+        "--elevation",
+        dest="elevation_deg",
+        type=float,
+        default=ELEVATION_DEG,
+        help="camera's height above the horizon in degrees (default: %(default)s)",
+    )
+    parser.add_argument(
+        "--coast-margin",
+        dest="coast_margin_km",
+        type=float,
+        default=COAST_MARGIN_KM,
+        help="kilometres of coastline past the fault (default: %(default)s)",
+    )
+    parser.add_argument(
+        "--frames",
+        type=int,
+        default=FRAMES,
+        help="frames in one turn (default: %(default)s)",
+    )
+    parser.add_argument(
+        "--surface", help="fault's TSurf file, to add the rake and stretch views"
+    )
     main(**vars(parser.parse_args()))
