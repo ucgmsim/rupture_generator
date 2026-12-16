@@ -8,8 +8,8 @@ are fault. The spacing and the cell a position names come from occupied cells on
 so nodes off the fault need only be finite.
 
 A rough fault is a chart with its nodes moved (:meth:`Geometry.displaced`). Its cells'
-centres, areas, strikes, dips and rakes are the rough surface's own, and the distances
-along it are still the smooth chart's.
+centres, areas, strikes, dips and rakes are the rough surface's own, and its positions
+along strike and down dip are still measured on the smooth chart.
 """
 
 import dataclasses
@@ -398,21 +398,20 @@ class Geometry:
         The sampler and the eikonal solve both take this one spacing. It averages
         every along-strike and every down-dip node step that borders an occupied cell,
         rather than reading one edge, because a plane hung from a bent trace is a
-        trapezoid, whose steps vary from one edge to the other. A rough fault's is its
-        smooth chart's, as are its arc distances, so a hypocentre names the same cell.
+        trapezoid, whose steps vary from one edge to the other.
 
         Raises
         ------
         RuptureGeneratorError
             For a chart with no occupied cell, which has no step on the fault.
         """
-        occupied, nodes = self.occupied, self.chart.nodes
+        occupied = self.occupied
         if not occupied.any():
             raise RuptureGeneratorError(
                 "a chart with no occupied cell has no spacing on the fault"
             )
-        strike = np.linalg.norm(np.diff(nodes, axis=1), axis=-1)
-        dip = np.linalg.norm(np.diff(nodes, axis=0), axis=-1)
+        strike = np.linalg.norm(np.diff(self.nodes, axis=1), axis=-1)
+        dip = np.linalg.norm(np.diff(self.nodes, axis=0), axis=-1)
         return (
             float(np.mean(strike, where=bordering(occupied, (0,)))),
             float(np.mean(dip, where=bordering(occupied, (1,)))),
@@ -423,7 +422,8 @@ class Geometry:
         """np.ndarray: Distance along strike of each top-edge cell boundary, in km.
 
         Shaped ``(n_j+1,)``. With :attr:`dip_arc_km` it lets a hypocentre be two
-        lengths rather than two indices.
+        lengths rather than two indices. A rough fault measures both on its smooth
+        chart, so a hypocentre names the same cell whatever the roughness.
         """
         steps = np.linalg.norm(np.diff(self.chart.nodes[0], axis=0), axis=-1)
         return np.concatenate([[0.0], np.cumsum(steps)])

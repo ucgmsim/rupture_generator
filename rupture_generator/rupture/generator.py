@@ -1,4 +1,4 @@
-"""Drawing a rupture: slip, rise time, rake, onset and roughness, on one segment or many.
+"""Drawing a rupture: slip, rise time, rake and onset, on one segment or many.
 
 :func:`generate_segment` is the whole per-segment pipeline. It takes a chart, the
 :class:`~rupture_generator.rupture.medium.Medium`, the segment's
@@ -218,15 +218,10 @@ def generate_segment(
     seed: JumpSeed,
     rng: np.random.Generator,
 ) -> SegmentRupture:
-    """Draw one segment's slip, rise time, rake, onset and roughness.
+    """Draw one segment's slip, rise time, rake and onset.
 
-    Every model reads the smooth chart. Roughness comes last and moves the chart's
-    nodes, and the rupture's geometry is then the rough fault. Its rake is turned to the
-    rough cells' strikes, and its slip shrinks evenly, by about half the mean square
-    slope, to keep the moment on the rough fault's larger area.
-
-    The models come in a fixed order: slip, rise time, rake, speed, the onset
-    displacement, then roughness. ``rng`` spawns one generator per model in that order, so a model's
+    The models come in a fixed order: slip, rise time, rake, speed, then the onset
+    displacement. ``rng`` spawns one generator per model in that order, so a model's
     draws depend on ``rng`` alone and never on another model's draws. Replacing one
     model leaves every other field it doesn't read bit-identical.
 
@@ -237,7 +232,8 @@ def generate_segment(
     Parameters
     ----------
     geometry : Geometry
-        The segment's chart.
+        The segment's fault, already rough if it's to be. ``model.roughness`` is for
+        :func:`generate`, and this function doesn't apply it.
     medium : Medium
         The rock, read at the chart's cell centres.
     source : SegmentSource
@@ -303,8 +299,8 @@ def generate_segment(
         "finite, non-negative values",
     )
     rake = model.rake(context, streams["rake"])
-    sheet_rake_deg = check_cells(
-        geometry, "rake", rake.values, np.isfinite, "finite values"
+    rake_deg = geometry.rake_from_strike(
+        check_cells(geometry, "rake", rake.values, np.isfinite, "finite values")
     )
     speed = model.speed(context, slip, streams["speed"])
     speed_km_s = check_cells(
@@ -328,33 +324,13 @@ def generate_segment(
             "is not a duration"
         )
 
-    roughness = model.roughness(context, streams["roughness"])
-    displacement_km = check_cells(
-        geometry,
-        "roughness",
-        roughness.values,
-        np.isfinite,
-        "finite values",
-        at_nodes=True,
-    )
-    if displacement_km.shape != geometry.nodes.shape:
-        raise RuptureGeneratorError(
-            f"roughness is shaped {displacement_km.shape}; it displaces the chart's "
-            f"nodes, {geometry.nodes.shape}"
-        )
-    fault = geometry
-    if displacement_km.any():
-        fault = geometry.displaced(displacement_km)
-        rough = dataclasses.replace(context, geometry=fault)
-        slip_m = slip_m * (moment_nm / rough.moment_nm(slip_m))
-
     travel_s = _travel_times(geometry, speed_km_s, seed)
-    drawn = (slip, rise, rake, speed, perturbation, roughness)
+    drawn = (slip, rise, rake, speed, perturbation)
     return SegmentRupture(
-        geometry=fault,
+        geometry=geometry,
         slip_m=slip_m,
         rise_time_s=rise_time_s,
-        rake_deg=fault.rake_from_strike(sheet_rake_deg),
+        rake_deg=rake_deg,
         onset_s=_blend_onset(travel_s, displacement_s, perturbation.blend_s, seed),
         speed_km_s=speed_km_s,
         shear_speed_km_s=context.shear_speed_km_s,
@@ -401,6 +377,8 @@ FIELDS_STREAM = 0
 JUMP_STREAM = 1
 """The spawn key's first element for the jump onto a segment."""
 
+ROUGHNESS_STREAM = 3
+"""The spawn key's first element for a segment's roughness."""
 MOMENT_STREAM = 2
 """The spawn key, whole, for the departures of an event's moment between components.
 
@@ -502,7 +480,7 @@ def first_arrival(
     RuptureGeneratorError
         If either chart has no fault cells.
     """
-    departures, parent_km = parent.geometry.chart.jump_cells(interior=model.interior)
+    departures, parent_km = parent.geometry.jump_cells(interior=model.interior)
     landings, child_km = child.jump_cells(interior=model.interior)
     if departures[0].size == 0 or landings[0].size == 0:
         raise RuptureGeneratorError(
@@ -545,6 +523,9 @@ def generate(
     jump_propagation_model: JumpModel = DEFAULT_JUMP_MODEL,
 ) -> Realisation[SegmentRupture]:
     """Draw every segment of a fault system, parents before children.
+
+    Each model's roughness first makes its segments' faults rough. Everything after that
+    is drawn on the rough faults, as on any curved fault.
 
     This function adds where and when each front starts. The root starts at the
     hypocentre, and ``jump_rule`` finds every other start from the parent drawn just
@@ -593,8 +574,17 @@ def generate(
                 f"models name {unknown}, which are not segments of the realisation"
             )
 
+    models = {
+        name: model if isinstance(model, RuptureModel) else model[name]
+        for name in realisation
+    }
+    faults = {
+        name: models[name].roughness(chart, _segment_rng(seed, ROUGHNESS_STREAM, name))
+        for name, chart in realisation.items()
+    }
     drawn: dict[str, SegmentRupture] = {}
-    for name, parent, geometry in realisation.in_causal_order():
+    for name, parent, _ in realisation.in_causal_order():
+        geometry = faults[name]
         if parent is None:
             hypocentre = realisation.hypocentre
             # `in_causal_order` refuses a realisation without one.
@@ -614,7 +604,7 @@ def generate(
             geometry,
             medium,
             sources[name],
-            model if isinstance(model, RuptureModel) else model[name],
+            models[name],
             seed=start,
             rng=_segment_rng(seed, FIELDS_STREAM, name),
         )
@@ -625,6 +615,7 @@ __all__ = [
     "CAUSAL_MARGIN",
     "MOMENT_MAGNITUDE_TOLERANCE",
     "MOMENT_STREAM",
+    "ROUGHNESS_STREAM",
     "JumpRule",
     "JumpSeed",
     "SegmentRupture",

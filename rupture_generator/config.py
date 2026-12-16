@@ -71,11 +71,11 @@ from rupture_generator.rupture.models import (
     NoiseFamily,
     PulseSettings,
     RuptureModel,
-    SelfAffineRoughness,
     ShearFractionSpeed,
 )
 from rupture_generator.rupture.propagator import JumpModel, likeliest_path, sample_path
 from rupture_generator.rupture.realisation import Hypocentre, Realisation
+from rupture_generator.rupture.roughness import SelfAffineRoughness
 from rupture_generator.rupture.source import (
     GENSLIP_MAI_BEROZA,
     GENSLIP_SUZUKI_2022,
@@ -373,7 +373,7 @@ class Perturbation(CorrelatedPerturbation):
 
 @dataclasses.dataclass(frozen=True)
 class Roughness(SelfAffineRoughness):
-    """``[roughness]``: :class:`~rupture_generator.rupture.models.SelfAffineRoughness`."""
+    """``[roughness]``: :class:`~rupture_generator.rupture.roughness.SelfAffineRoughness`."""
 
     Config = _Strict
 
@@ -1095,7 +1095,7 @@ def _models(
     if unknown:
         raise RuptureGeneratorError(f"segments: {unknown} are not segments")
     shared = RuptureModel(
-        **{key: getattr(config, key) for key in MODELS},
+        **{key: getattr(config, key) for key in ("roughness", *MODELS)},
         pulse=PulseSettings(dt_s=config.pulse.dt_s, beta=config.pulse.beta),
     )
     if not config.segments:
@@ -1104,7 +1104,9 @@ def _models(
     for name in realisation:
         segment = config.segments.get(name, SegmentConfig())
         given = {
-            key: value for key in MODELS if (value := getattr(segment, key)) is not None
+            key: value
+            for key in ("roughness", *MODELS)
+            if (value := getattr(segment, key)) is not None
         }
         models[name] = dataclasses.replace(shared, **given)
     return models

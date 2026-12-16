@@ -298,13 +298,13 @@ write_rupture(path, ruptures)
 
 ### Extending
 
-A `RuptureModel` is six field models: `slip`, `rise`, `rake`, `speed`,
-`perturbation`, the onset's displacement off the coherent front, and `roughness`,
-the rough fault's displacement off the smooth chart. Each is any
+A `RuptureModel` is five field models: `slip`, `rise`, `rake`, `speed` and
+`perturbation`, the onset's displacement off the coherent front. Each is any
 callable with the arguments its protocol in `rupture_generator.rupture.models`
 states. The defaults are the Graves & Pitarka model, which the TOML file
 configures. Its `pulse` holds the slip-rate sample interval and the pulse's
-rising fraction, which every segment's SRF rows follow.
+rising fraction, which every segment's SRF rows follow. Its `roughness`
+takes each smooth fault and returns the rough one the fields are drawn on.
 
 The generator hands each model a `SegmentContext`, the geometry, source and
 media, and an independent RNG stream. The generator checks what each model
@@ -396,10 +396,9 @@ pull request against the base branch and posts the comparison.
   with them, because it's measured on the sheet.
 - A TSurf file must be in the config's `crs`.
 - Faults are smooth unless `[roughness] amplitude_ratio` is set. The SCEC Broadband
-  Platform runs genslip at 0.005. A rough fault's points move onto the rough surface and
-  take its strike and dip, and slip keeps its direction on the sheet, where genslip
-  keeps its rake. The front and the rise times are drawn on the smooth fault, as in
-  genslip. Its roughness-correlated rupture and rise time perturbations (`tsfac2`,
-  `rtime2`), off by default there, aren't implemented.
+  Platform runs genslip at 0.005. A rough fault is a curved fault: its nodes move before
+  anything is drawn on it. Slip keeps its direction on the sheet, where genslip keeps
+  its rake. genslip's roughness-correlated rupture and rise time perturbations
+  (`tsfac2`, `rtime2`), off by default there, aren't implemented.
 - Roughness along the normal can lift a point near the ground out of it, as
   genslip's can. `[roughness] keep_depth = true` moves points horizontally instead.

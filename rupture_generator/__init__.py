@@ -58,10 +58,8 @@ from rupture_generator.rupture.models import (
     PulseSettings,
     RakeModel,
     RiseModel,
-    RoughnessModel,
     RuptureModel,
     SegmentContext,
-    SelfAffineRoughness,
     ShearFractionSpeed,
     SlipField,
     SlipModel,
@@ -71,6 +69,7 @@ from rupture_generator.rupture.models import (
 )
 from rupture_generator.rupture.propagator import JumpModel, likeliest_path, sample_path
 from rupture_generator.rupture.realisation import Hypocentre, Realisation
+from rupture_generator.rupture.roughness import RoughnessModel, SelfAffineRoughness
 from rupture_generator.rupture.source import (
     GENSLIP_MAI_BEROZA,
     GENSLIP_SKARLATOUDIS_2016,

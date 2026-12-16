@@ -10,68 +10,102 @@ import srf as srf_format
 from rupture_generator import (
     Geometry,
     RuptureGeneratorError,
-    SegmentContext,
     SelfAffineRoughness,
+    config,
     generate,
 )
 from rupture_generator.formats.fields import fields_to_srf, read_fields, write_fields
 from rupture_generator.formats.srf import write_rupture
+from rupture_generator.rupture.models import embed, geometric_correction
 
 from .conftest import holed, slip_vectors, srf_body, tilted
+
+ROUGH = SelfAffineRoughness(amplitude_ratio=0.005)
+
+
+def _generate(scenario, roughness, realisation=None):
+    model = scenario.model
+    assert not isinstance(model, dict)
+    return generate(
+        realisation or scenario.realisation,
+        scenario.medium,
+        scenario.sources,
+        dataclasses.replace(model, roughness=roughness),
+        seed=scenario.seed,
+        jump_propagation_model=scenario.jump_model,
+    )
 
 
 @pytest.fixture(scope="module")
 def rough(scenario):
-    model = scenario.model
-    assert not isinstance(model, dict)
-    return generate(
-        scenario.realisation,
-        scenario.medium,
-        scenario.sources,
-        dataclasses.replace(
-            model, roughness=SelfAffineRoughness(amplitude_ratio=0.005)
-        ),
-        seed=scenario.seed,
-        jump_propagation_model=scenario.jump_model,
-    )
+    return _generate(scenario, ROUGH)
 
 
 def test_a_fault_is_smooth_by_default(ruptures):
     assert all(r.geometry.displaced_from is None for r in ruptures.values())
 
 
-def test_roughness_leaves_the_other_draws_alone(rough, ruptures):
-    for name, rupture in rough.items():
-        smooth = ruptures[name]
-        assert rupture.geometry.chart is smooth.geometry
-        for field in ("rise_time_s", "onset_s", "speed_km_s"):
+@pytest.mark.parametrize("segment", [None, "next"])
+def test_the_config_file_roughens_the_faults_it_names(
+    tmp_path, coarse_example, segment
+):
+    table = "roughness" if segment is None else f"segments.{segment}.roughness"
+    path = tmp_path / "rough.toml"
+    loaded = config.load(coarse_example)
+    ratio = config.Roughness(amplitude_ratio=0.005)
+    if segment is None:
+        loaded = dataclasses.replace(loaded, roughness=ratio)
+    else:
+        segments = {segment: config.SegmentConfig(roughness=ratio)}
+        loaded = dataclasses.replace(loaded, segments=segments)
+    path.write_text(config.dump(loaded))
+    assert f"[{table}]" in path.read_text()
+    built = config.build(config.load(path))
+    drawn = generate(
+        built.realisation, built.medium, built.sources, built.model, seed=built.seed
+    )
+    rough = {n for n, r in drawn.items() if r.geometry.displaced_from is not None}
+    assert rough == ({segment} if segment else set(drawn))
+
+
+def test_a_rough_fault_is_drawn_as_the_curved_fault_it_is(scenario, rough):
+    curved = scenario.realisation.with_segments(
+        {name: rupture.geometry for name, rupture in rough.items()}
+    )
+    for name, drawn in _generate(scenario, SelfAffineRoughness(), curved).items():
+        for field in ("slip_m", "rise_time_s", "rake_deg", "onset_s", "speed_km_s"):
             np.testing.assert_array_equal(
-                getattr(rupture, field), getattr(smooth, field)
+                getattr(drawn, field), getattr(rough[name], field)
             )
-        np.testing.assert_allclose(
-            rupture.geometry.rake_on_sheet(rupture.rake_deg),
-            smooth.geometry.rake_on_sheet(smooth.rake_deg),
-            atol=1e-9,
-        )
 
 
-def test_a_rough_fault_keeps_its_moment(rough, ruptures):
+def test_a_rough_fault_delivers_its_moment(scenario, rough, ruptures):
     for name, rupture in rough.items():
-        smooth = ruptures[name]
-        assert rupture.geometry.areas_km2.sum() > smooth.geometry.areas_km2.sum()
-        moment, target = (
-            np.sum(r.rigidity_pa * r.slip_m * r.geometry.areas_km2)
-            for r in (rupture, smooth)
-        )
-        assert moment == pytest.approx(target, rel=1e-12)
+        areas_km2 = rupture.geometry.areas_km2
+        assert areas_km2.sum() > ruptures[name].geometry.areas_km2.sum()
+        moment_nm = 1e6 * np.sum(rupture.rigidity_pa * rupture.slip_m * areas_km2)
+        assert moment_nm == pytest.approx(scenario.sources[name].moment_nm, rel=1e-9)
 
 
-def test_distances_along_a_rough_fault_are_its_charts(rough, ruptures):
+def test_redrawing_reuses_every_embedding(scenario, rough):
+    before = embed.cache_info().misses
+    again = _generate(scenario, ROUGH)
+    assert embed.cache_info().misses == before
+    for name, rupture in again.items():
+        np.testing.assert_array_equal(rupture.slip_m, rough[name].slip_m)
+
+
+def test_a_hypocentre_names_the_same_cell_on_a_rough_fault(rough, ruptures):
     for name, rupture in rough.items():
         geometry, chart = rupture.geometry, ruptures[name].geometry
-        assert geometry.spacing_km == chart.spacing_km
         np.testing.assert_array_equal(geometry.strike_arc_km, chart.strike_arc_km)
         np.testing.assert_array_equal(geometry.dip_arc_km, chart.dip_arc_km)
+
+
+def test_a_rough_vertical_fault_is_corrected_as_a_vertical_one():
+    for seed in range(4):
+        _, vertical = _roughened(90.0, seed)
+        assert 0.99 < geometric_correction(vertical, 90.0) <= 1.0
 
 
 def test_a_fields_file_keeps_the_rough_fault_and_its_chart(tmp_path, rough):
@@ -173,62 +207,52 @@ def test_a_vertical_faults_rake_and_strike_stay_smooth():
 
 
 @pytest.fixture(scope="module")
-def context(scenario):
-    name, geometry = next(iter(scenario.realisation.items()))
-    return SegmentContext(
-        geometry=geometry,
-        source=scenario.sources[name],
-        shear_speed_km_s=np.full(geometry.cells, 3.5),
-        density_g_cm3=np.full(geometry.cells, 2.7),
-    )
+def chart(scenario):
+    return next(iter(scenario.realisation.values()))
 
 
-def _offset_km(context, amplitude_ratio=0.005, **settings):
+def _moves_km(chart, amplitude_ratio=0.005, **settings):
+    """How far a roughness moves each node, and how far that is off the chart."""
     model = SelfAffineRoughness(amplitude_ratio=amplitude_ratio, **settings)
-    drawn = model(context, np.random.default_rng(7))
-    return np.sum(drawn.values * context.geometry.node_normals, axis=-1), drawn
+    moved_km = model(chart, np.random.default_rng(7)).nodes - chart.nodes
+    return moved_km, np.sum(moved_km * chart.node_normals, axis=-1)
 
 
-def test_the_offset_scales_with_the_ratio_and_has_no_trend(context):
-    single, drawn = _offset_km(context, amplitude_ratio=0.005)
-    double, _ = _offset_km(context, amplitude_ratio=0.01)
-    np.testing.assert_allclose(double, 2.0 * single)
+def test_the_height_scales_with_the_ratio_and_has_no_trend(chart):
+    _, single = _moves_km(chart)
+    _, double = _moves_km(chart, amplitude_ratio=0.01)
+    np.testing.assert_allclose(double, 2.0 * single, atol=1e-11)
     i, j = np.indices(single.shape)
     for basis in (np.ones_like(single), i, j):
         assert abs(np.sum(single * basis)) < 1e-9 * single.size
-    assert drawn.statistics["rms_km"] == pytest.approx(single.std())
+    assert 0.05 < single.std() < 0.2
 
 
-def test_keeping_depth_moves_the_same_distance_off_the_chart(context):
-    normal_km, _ = _offset_km(context)
-    level_km, drawn = _offset_km(context, keep_depth=True)
-    np.testing.assert_allclose(level_km, normal_km)
-    np.testing.assert_array_equal(drawn.values[..., 2], 0.0)
+def test_keeping_depth_moves_the_same_distance_off_the_chart(chart):
+    _, along_normal = _moves_km(chart)
+    moved_km, level = _moves_km(chart, keep_depth=True)
+    np.testing.assert_allclose(level, along_normal, atol=1e-11)
+    np.testing.assert_array_equal(moved_km[..., 2], 0.0)
 
 
 @pytest.mark.parametrize("keep_depth", [False, True])
-def test_only_the_fault_is_rough(context, keep_depth):
+def test_only_the_fault_is_rough(chart, keep_depth):
     # Off the fault the nodes may collapse to a point, which has no normal.
-    n_i, n_j = context.geometry.cells
-    occupied = np.ones((n_i, n_j), bool)
-    occupied[:, n_j // 2 :] = False
-    nodes = context.geometry.nodes.copy()
-    nodes[:, n_j // 2 + 1 :] = nodes[0, -1]
-    geometry = Geometry(nodes, occupied, context.geometry.plane_cells)
-    partial = dataclasses.replace(context, geometry=geometry)
-    offset_km, drawn = _offset_km(partial, keep_depth=keep_depth)
-    np.testing.assert_array_equal(drawn.values[:, n_j // 2 + 1 :], 0.0)
-    fault = offset_km[:, : n_j // 2 + 1]
-    assert fault.mean() == pytest.approx(0.0, abs=1e-12)
-    assert drawn.statistics["rms_km"] == pytest.approx(fault.std())
+    half = chart.cells[1] // 2
+    occupied = np.ones(chart.cells, bool)
+    occupied[:, half:] = False
+    nodes = chart.nodes.copy()
+    nodes[:, half + 1 :] = nodes[0, -1]
+    partial = Geometry(nodes, occupied, chart.plane_cells)
+    moved_km, height_km = _moves_km(partial, keep_depth=keep_depth)
+    np.testing.assert_array_equal(moved_km[:, half + 1 :], 0.0)
+    assert height_km[:, : half + 1].mean() == pytest.approx(0.0, abs=1e-11)
 
 
-def test_a_level_fault_cannot_keep_its_depth(context):
+def test_a_level_fault_cannot_keep_its_depth():
     level, _ = tilted(0.0, 0.0)
     with pytest.raises(RuptureGeneratorError, match="depth"):
-        SelfAffineRoughness(amplitude_ratio=0.005, keep_depth=True)(
-            dataclasses.replace(context, geometry=level), np.random.default_rng(7)
-        )
+        _moves_km(level, keep_depth=True)
 
 
 @pytest.mark.parametrize(
