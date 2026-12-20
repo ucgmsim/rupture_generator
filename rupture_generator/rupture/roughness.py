@@ -108,14 +108,18 @@ class SelfAffineRoughness:
     keep_depth: bool = False
 
     def __post_init__(self) -> None:
-        """Refuse a negative ratio, a wavelength of no length, or an unusable Hurst."""
-        if not self.amplitude_ratio >= 0.0:
+        """Refuse a ratio or wavelength out of range or infinite, or an unusable Hurst."""
+        if not (np.isfinite(self.amplitude_ratio) and self.amplitude_ratio >= 0.0):
             raise RuptureGeneratorError(
-                f"an amplitude ratio is non-negative, got {self.amplitude_ratio}"
+                "an amplitude ratio is a non-negative number,"
+                f" got {self.amplitude_ratio}"
             )
-        if not self.maximum_wavelength_km > 0.0:
+        if not (
+            np.isfinite(self.maximum_wavelength_km) and self.maximum_wavelength_km > 0.0
+        ):
             raise RuptureGeneratorError(
-                f"a wavelength of {self.maximum_wavelength_km} km is no length"
+                "a wavelength is a positive finite length,"
+                f" got {self.maximum_wavelength_km} km"
             )
         VonKarman(self.hurst)
 
