@@ -30,6 +30,7 @@ from rupture_generator.geometry.crs import (
     check_coverage,
     projected_crs,
 )
+from rupture_generator.rupture.pulses import Pulses, check_pulses
 from rupture_generator.sampling import Marginal
 
 from .conftest import NZTM
@@ -590,3 +591,19 @@ def test_an_error_names_five_faults_outside_the_area_and_counts_the_rest(count, 
     assert f"the faults {named} outside it, at longitude -111.9 to -111.8" in str(
         raised.value
     )
+
+
+def test_check_pulses_names_a_negative_sample_count():
+    j, i = np.meshgrid([0.0, 1.0, 2.0], [0.0, 1.0])
+    chart = Geometry(
+        nodes=np.stack([j, np.zeros_like(j), i], -1),
+        occupied=np.ones((1, 2), bool),
+        plane_cells=(2,),
+    )
+    pulses = Pulses(
+        offset=np.array([[0, -1]]),
+        samples=np.array([[-1, 2]]),
+        slip_rate_m_s=np.zeros(1, np.float32),
+    )
+    with pytest.raises(RuptureGeneratorError, match="negative sample count"):
+        check_pulses("seg", pulses, chart)
