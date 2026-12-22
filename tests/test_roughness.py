@@ -221,6 +221,8 @@ def test_a_level_fault_cannot_keep_its_depth():
     [
         {"amplitude_ratio": -0.1},
         {"maximum_wavelength_km": 0.0},
+        {"amplitude_ratio": np.inf},
+        {"maximum_wavelength_km": np.inf},
         {"hurst": 0.0},
         {"hurst": 1.5},
     ],
