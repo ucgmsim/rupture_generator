@@ -100,9 +100,10 @@ def check_pulses(name: str, pulses: Pulses, geometry: Geometry) -> None:
     Raises
     ------
     RuptureGeneratorError
-        If ``offset`` or ``samples`` is not shaped as the chart's cells, the sample
-        counts do not add up to the slip rate's length, or the offsets are not the
-        exclusive cumulative sum of the counts in C order.
+        If ``offset`` or ``samples`` is not shaped as the chart's cells, a sample
+        count is negative, the sample counts do not add up to the slip rate's
+        length, or the offsets are not the exclusive cumulative sum of the counts in
+        C order.
     """
     samples = np.asarray(pulses.samples)
     if (
@@ -113,7 +114,9 @@ def check_pulses(name: str, pulses: Pulses, geometry: Geometry) -> None:
         raise RuptureGeneratorError(
             f"{name}: pulses are not shaped as its {geometry.cells} cells"
         )
-    if np.any(samples < 0) or int(samples.sum()) != np.size(pulses.slip_rate_m_s):
+    if np.any(samples < 0):
+        raise RuptureGeneratorError(f"{name}: a pulse has a negative sample count")
+    if int(samples.sum()) != np.size(pulses.slip_rate_m_s):
         raise RuptureGeneratorError(
             f"{name}: pulses count {int(samples.sum())} samples, and their "
             f"slip rate holds {np.size(pulses.slip_rate_m_s)}"
